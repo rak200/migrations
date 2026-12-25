@@ -17,4 +17,4 @@ permissions:
 
 jobs:
   release:
-    uses: rak200/.github/.github/workflows/release.yml@2.21.0
+    uses: rak200/.github/.github/workflows/release.yml@2.22.0
