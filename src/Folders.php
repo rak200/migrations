@@ -26,26 +26,24 @@ final readonly class Folders
     /**
      * Takes the folders, and reads none of them yet.
      *
-     * @param string $root        the folder the patterns start from
-     * @param string ...$patterns the folders, such as `migrations`, or `src/modules/*\/migrations`,
-     *                            where the one `*` stands for the name of a module
+     * @param string $root      the folder the patterns start from
+     * @param string $pattern   a folder, such as `migrations`, or `src/modules/*\/migrations`, where
+     *                          the one `*` stands for the name of a module
+     * @param string ...$others more of them
      *
      * @throws InvalidMigrationException when a pattern has more than one `*`
      */
-    public function __construct(private string $root, string ...$patterns)
+    public function __construct(private string $root, string $pattern, string ...$others)
     {
-        foreach ($patterns as $pattern) {
+        $this->patterns = Arr::map([$pattern, ...Arr::values($others)], static function (string $pattern): string {
             if (Str::count($pattern, '*') > 1) {
                 throw new InvalidMigrationException(
                     "A pattern of folders takes one *, which names the module; '{$pattern}' has more."
                 );
             }
-        }
 
-        $this->patterns = Arr::map(
-            Arr::values($patterns),
-            static fn (string $pattern): string => Str::replace($pattern, '\\', '/')
-        );
+            return Str::replace($pattern, '\\', '/');
+        });
     }
 
     /**
