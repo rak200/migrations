@@ -44,7 +44,31 @@ An `InvalidMigrationException` names the file and the step, counted from 1, and 
 | `concurrently()` on PostgreSQL, for now: when it fails, an invalid index stays behind | build the index without it |
 | anything that is not a step, such as a string | use a builder or a `RawSql` |
 
-The plan does not read raw SQL for mistakes. The server finds those when it runs.
+It refuses to drop, rename or truncate too, as the next section says. It looks for no other mistake in raw SQL: the server finds those when it runs.
+
+## Nothing is dropped
+
+A dropped column does not come back, and a renamed one breaks the code still running while the new version is deployed. What is no longer used stays, with its data, and a migration takes only its keys, indexes, triggers and `NOT NULL` away. So the plan refuses these, from a builder and in raw SQL:
+
+| Refused | What to write instead |
+| --- | --- |
+| dropping a column | let it take `NULL`, and drop only the keys, indexes and constraints on it |
+| dropping a table | drop only its foreign keys |
+| dropping a schema or a database | nothing: it stays, with its tables |
+| dropping a partition | `CONVERT PARTITION … TO TABLE …`, which keeps its rows in a table of their own |
+| MariaDB's `DROP SYSTEM VERSIONING`, which deletes the history of a table | nothing: the table stays versioned |
+| renaming a column | a new column, and a copy of the values |
+| MariaDB's `CHANGE`, which can rename one | `MODIFY`, to change its type |
+| renaming a table or a schema, or moving a table to another schema | a new table, and a copy of the rows |
+| `TRUNCATE`, of a table or a partition | a `DELETE`, if the rows have to go |
+| `CREATE OR REPLACE` of a table or a database, which drops the one that is there | `CREATE` |
+| `CASCADE` when dropping a type, a domain, a collation or an extension on PostgreSQL, which drops the columns that use it | the same without `CASCADE` |
+
+Dropping an index, a constraint, a trigger, a view, a routine, a default or a `NOT NULL` passes. A temporary table can go by `DROP TEMPORARY TABLE` on MariaDB, and by `ON COMMIT DROP` on PostgreSQL.
+
+The SQL is read as the server reads it. Words in strings, comments and quoted names do not count. What MariaDB runs inside `/*! … */` does, and so does the code of a `DO` on PostgreSQL. The body of a routine counts on MariaDB, and not on PostgreSQL, where it is a string.
+
+This guards against mistakes, and is not a barrier: a `DELETE` is not seen, nor SQL that `EXECUTE` builds. It cannot be turned off yet.
 
 ## `Target` and `Engine`
 
@@ -66,4 +90,4 @@ new Target(new MariaDbDialect('12.3')); // one that is not
 
 Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
 
-`PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), is internal and can change in any release.
+Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which finds what a statement drops (`refusal()`) and refuses the migration (`check()`).

@@ -8,7 +8,7 @@ use PDO;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Engine;
 use Rak200\Migrations\Folders;
 use Rak200\Migrations\PdoText;
 use Rak200\Migrations\Plan;
@@ -19,25 +19,20 @@ use Rak200\SqlBuilder\Ddl\Index;
 use Rak200\SqlBuilder\Dialect\Dialect;
 
 use function array_fill;
-use function getenv;
 
 /**
  * What a plan holds, executed on MariaDB and PostgreSQL.
- *
- * An engine's DSN is read from `TEST_MARIADB_DSN` or `TEST_POSTGRES_DSN`, and its account from
- * `TEST_DATABASE_USER` and `TEST_DATABASE_PASSWORD`. A case skips without its DSN, which is right
- * on a machine with no engines; the pipeline's database job fails on a skip.
  *
  * @internal
  */
 #[CoversNothing] // it proves that the statements execute; what each class does is the unit suite's
 #[Group('database')]
-final class PlanTest extends TestCase
+final class PlanTest extends DatabaseTestCase
 {
     #[DataProvider('engines')]
-    public function testEachKindOfStepExecutes(string $variable): void
+    public function testEachKindOfStepExecutes(Engine $engine): void
     {
-        $pdo = $this->connect($variable);
+        $pdo = $this->connect($engine);
         $target = new Target(Dialect::fromPdo($pdo));
         $plan = new Plan($target, ...new Folders(__DIR__ . '/../Fixtures', 'migrations')->migrations());
 
@@ -56,17 +51,17 @@ final class PlanTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{string}> */
+    /** @return iterable<string, array{Engine}> */
     public static function engines(): iterable
     {
-        yield 'MariaDB' => ['TEST_MARIADB_DSN'];
+        yield 'MariaDB' => [Engine::MariaDB];
 
-        yield 'PostgreSQL' => ['TEST_POSTGRES_DSN'];
+        yield 'PostgreSQL' => [Engine::PostgreSQL];
     }
 
     public function testABuildersQuestionMarkReachesPostgresAsItsOperator(): void
     {
-        $pdo = $this->connect('TEST_POSTGRES_DSN');
+        $pdo = $this->connect(Engine::PostgreSQL);
         $pdo->exec('CREATE TEMPORARY TABLE migrations_plan_json (id INT, data JSONB)');
 
         $this->execute($pdo, new PlannedStep(
@@ -85,49 +80,35 @@ final class PlanTest extends TestCase
      * was counted right, and a PHP that starts to read another way is noticed here.
      */
     #[DataProvider('texts')]
-    public function testPdoFindsTheSamePlaceholders(string $variable, int $placeholders, string $sql): void
+    public function testPdoFindsTheSamePlaceholders(Engine $engine, int $placeholders, string $sql): void
     {
-        $pdo = $this->connect($variable);
-        $text = new PdoText($sql, new Target(Dialect::fromPdo($pdo))->engine);
+        $pdo = $this->connect($engine);
+        $text = new PdoText($sql, $engine);
 
         $this->assertSame($placeholders, $text->placeholders);
         $this->assertTrue($pdo->prepare($sql)->execute(array_fill(0, $placeholders, '1')));
     }
 
-    /** @return iterable<string, array{string, int, string}> */
+    /** @return iterable<string, array{Engine, int, string}> */
     public static function texts(): iterable
     {
-        yield 'MariaDB, strings' => ['TEST_MARIADB_DSN', 1, <<<'SQL'
+        yield 'MariaDB, strings' => [Engine::MariaDB, 1, <<<'SQL'
             SELECT 'it''s ?', 'it\'s ?', "?""\"?", '\\', ?, ':x'
             SQL];
 
-        yield 'MariaDB, names and comments' => ['TEST_MARIADB_DSN', 1, "SELECT 1 AS `a?``:x` -- it's ?\n, /* it's ? */ ? # it's ?"];
+        yield 'MariaDB, names and comments' => [Engine::MariaDB, 1, "SELECT 1 AS `a?``:x` -- it's ?\n, /* it's ? */ ? # it's ?"];
 
-        yield 'MariaDB, a label' => ['TEST_MARIADB_DSN', 0, 'BEGIN NOT ATOMIC l:LOOP LEAVE l; END LOOP; END'];
+        yield 'MariaDB, a label' => [Engine::MariaDB, 0, 'BEGIN NOT ATOMIC l:LOOP LEAVE l; END LOOP; END'];
 
-        yield 'PostgreSQL, strings' => ['TEST_POSTGRES_DSN', 1, <<<'SQL'
+        yield 'PostgreSQL, strings' => [Engine::PostgreSQL, 1, <<<'SQL'
             SELECT 'it''s ?', E'it''s \' ?', '\', CAST(? AS TEXT), ':x', E'\\'
             SQL];
 
-        yield 'PostgreSQL, text between dollars' => ['TEST_POSTGRES_DSN', 1, 'SELECT $$ ? :x $$, $a$ $$ ? $a$, CAST(? AS INT), $é$ ? $é$'];
+        yield 'PostgreSQL, text between dollars' => [Engine::PostgreSQL, 1, 'SELECT $$ ? :x $$, $a$ $$ ? $a$, CAST(? AS INT), $é$ ? $é$'];
 
-        yield 'PostgreSQL, names and comments' => ['TEST_POSTGRES_DSN', 1, "SELECT 1 AS \"a?\"\":x\" -- it's ?\n, /* it's ? */ CAST(? AS INT)"];
+        yield 'PostgreSQL, names and comments' => [Engine::PostgreSQL, 1, "SELECT 1 AS \"a?\"\":x\" -- it's ?\n, /* it's ? */ CAST(? AS INT)"];
 
-        yield 'PostgreSQL, casts, slices and an operator' => ['TEST_POSTGRES_DSN', 1, "SELECT '{}'::jsonb ?? 'a', (ARRAY[1, 2, 3])[1:2], ?::int"];
-    }
-
-    /** Skips without the engine's DSN. The connection prepares on the server, as a run will. */
-    private function connect(string $variable): PDO
-    {
-        $dsn = getenv($variable);
-
-        if ($dsn === false) {
-            $this->markTestSkipped("{$variable} is not set.");
-        }
-
-        return new PDO($dsn, (string) getenv('TEST_DATABASE_USER'), (string) getenv('TEST_DATABASE_PASSWORD'), [
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        yield 'PostgreSQL, casts, slices and an operator' => [Engine::PostgreSQL, 1, "SELECT '{}'::jsonb ?? 'a', (ARRAY[1, 2, 3])[1:2], ?::int"];
     }
 
     private function execute(PDO $pdo, PlannedStep $step): void

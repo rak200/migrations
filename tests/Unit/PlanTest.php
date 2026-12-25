@@ -57,6 +57,16 @@ final class PlanTest extends TestCase
         new Plan(new Target(new PostgresDialect('17')), $good, $bad);
     }
 
+    public function testOneStepThatDropsStopsItToo(): void
+    {
+        $bad = $this->folder->migration("yield Table::alter('users')->dropColumn('name');");
+
+        $this->expectException(InvalidMigrationException::class);
+        $this->expectExceptionMessage("{$bad->path}, step 1: It drops a column");
+
+        new Plan(new Target(new PostgresDialect('17')), $bad);
+    }
+
     public function testWithNothingPendingItIsEmpty(): void
     {
         $this->assertSame([], new Plan(new Target(new PostgresDialect('17')))->migrations);

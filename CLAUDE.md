@@ -19,11 +19,13 @@ its API, and no runner. What each class does is in [docs/](docs/README.md).
 
 ```
 src/               # Migration, Version, and Folders, which finds each MigrationFile;
-│                  # Plan, which renders them for a Target, with RawSql beside the builders
+│                  # Plan, which renders them for a Target, with RawSql beside the builders, and
+│                  # refuses what drops, renames or truncates (DropGuard)
 └── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
-├── Integration/   # PlanTest, on MariaDB and PostgreSQL (group `database`)
-└── Fixtures/      # a temporary folder, and a migration with every kind of step
+├── Integration/   # what a plan holds and what it refuses, on MariaDB and PostgreSQL (group `database`)
+└── Fixtures/      # a temporary folder, a migration with every kind of step, and the statements
+                   # that DropGuard refuses and lets through
 docs/              # one page per unit, indexed by docs/README.md
 ```
