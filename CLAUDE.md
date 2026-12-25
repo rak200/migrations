@@ -18,10 +18,12 @@ its API, and no runner. What each class does is in [docs/](docs/README.md).
 ## Architecture
 
 ```
-src/               # Migration, Version, and Folders, which finds each MigrationFile
+src/               # Migration, Version, and Folders, which finds each MigrationFile;
+│                  # Plan, which renders them for a Target, with RawSql beside the builders
 └── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
-└── Integration/   # EngineTest, on MariaDB and PostgreSQL (group `database`)
+├── Integration/   # PlanTest, on MariaDB and PostgreSQL (group `database`)
+└── Fixtures/      # a temporary folder, and a migration with every kind of step
 docs/              # one page per unit, indexed by docs/README.md
 ```

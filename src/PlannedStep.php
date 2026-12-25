@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+use Rak200\Migrations\Exception\InvalidMigrationException;
+use Rak200\SqlBuilder\Common\PreparableStatement;
+use Rak200\SqlBuilder\Common\Statement;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
+use Rak200\Utils\Arr;
+use Rak200\Utils\Regex;
+
+use function get_debug_type;
+
+/**
+ * A step of a migration, rendered for a target.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+final readonly class PlannedStep
+{
+    /** The step, as the migration gave it. */
+    public RawSql|Statement $source;
+
+    /**
+     * What the step runs, in order. A builder of a table can take several statements on PostgreSQL,
+     * and raw SQL can have any number of them, or none.
+     *
+     * Each is the SQL that `PDO::prepare()` takes, and the values to bind to it.
+     *
+     * @var list<PreparedStatement>
+     */
+    public array $statements;
+
+    /**
+     * Renders the step.
+     *
+     * @throws InvalidMigrationException when it is not a step, or cannot run as it is. What the
+     *                                   builder itself refuses, it throws as its own.
+     */
+    public function __construct(mixed $source, Target $target)
+    {
+        if (!$source instanceof RawSql && !$source instanceof Statement) {
+            throw new InvalidMigrationException(
+                'A step is a builder of a statement, or a RawSql, and this is ' . get_debug_type($source) . '.'
+            );
+        }
+
+        $this->source = $source;
+        $this->statements = match (true) {
+            $source instanceof RawSql => self::raw($source, $target),
+            $source instanceof PreparableStatement => [self::bound($source, $target)],
+            default => self::defined($source, $target),
+        };
+
+        foreach ($this->statements as $statement) {
+            $placeholders = new PdoText($statement->sql, $target->engine)->placeholders;
+            $values = Arr::count($statement->parameters);
+
+            if ($placeholders !== $values) {
+                throw new InvalidMigrationException(
+                    "Its placeholders and its values do not match, {$placeholders} to {$values}: outside quotes, PDO takes each ? and each :name for a placeholder. PostgreSQL's ? operator is written ??."
+                );
+            }
+        }
+    }
+
+    /** @return list<PreparedStatement> */
+    private static function raw(RawSql $source, Target $target): array
+    {
+        return Arr::map(
+            $source->statements($target->engine),
+            static fn (string $sql): PreparedStatement => self::statement(new PdoText($sql, $target->engine), $target)
+        );
+    }
+
+    /** A builder that binds its values: the ones that read and write rows. */
+    private static function bound(PreparableStatement $source, Target $target): PreparedStatement
+    {
+        $statement = $source->prepare($target->dialect);
+
+        foreach ($statement->positions as $key => [$position]) {
+            if ($statement->parameters[$position] === null) {
+                throw new InvalidMigrationException(
+                    "Expr::param('{$key}') has no value, and nothing gives it one later: it would be NULL. Write the value, or null itself."
+                );
+            }
+        }
+
+        return $statement;
+    }
+
+    /**
+     * A builder that writes its values into the SQL: the ones that define tables and all else.
+     *
+     * @return list<PreparedStatement>
+     */
+    private static function defined(Statement $source, Target $target): array
+    {
+        return Arr::map($source->toStatements($target->dialect), static function (string $sql) use ($target): PreparedStatement {
+            if ($target->engine === Engine::PostgreSQL && Regex::matches('/^(?:CREATE(?: UNIQUE)?|DROP) INDEX CONCURRENTLY /', $sql)) {
+                throw new InvalidMigrationException(
+                    'concurrently() is not supported on PostgreSQL yet: when it fails, an invalid index stays behind. Without it, writes to the table wait for the index.'
+                );
+            }
+
+            return self::statement(PdoText::fromBuilder($sql, $target->engine), $target);
+        });
+    }
+
+    private static function statement(PdoText $text, Target $target): PreparedStatement
+    {
+        return new PreparedStatement($text->sql, dialect: $target->dialect, escapes: $text->escapes);
+    }
+}

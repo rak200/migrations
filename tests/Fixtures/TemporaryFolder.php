@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations\Tests\Fixtures;
 
 use FilesystemIterator;
+use Rak200\Migrations\MigrationFile;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -51,6 +52,25 @@ final readonly class TemporaryFolder
         file_put_contents($path, $content);
 
         return $path;
+    }
+
+    /** Writes a migration whose `up()` has the body given, with what it may need imported. */
+    public function migration(string $body, string $file = '20261216143000_a.php'): MigrationFile
+    {
+        return new MigrationFile($this->write($file, <<<PHP
+            <?php
+
+            use Rak200\\Migrations\\RawSql;
+            use Rak200\\SqlBuilder\\Ddl\\Table;
+            use Rak200\\SqlBuilder\\Dialect\\Dialect;
+
+            return new class implements Rak200\\Migrations\\Migration {
+                public function up(Dialect \$dialect): iterable
+                {
+                    {$body}
+                }
+            };
+            PHP));
     }
 
     public function mkdir(string $folder): void

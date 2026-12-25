@@ -8,7 +8,8 @@ use Rak200\SqlBuilder\Common\Statement;
 use Rak200\SqlBuilder\Dialect\Dialect;
 
 /**
- * One change to a database, written with the builders of rak200/sql-builder.
+ * One change to a database, written with the builders of rak200/sql-builder, and in SQL where they
+ * do not reach.
  *
  * @author rak200 <rak.ricardo@windowslive.com>
  */
@@ -23,7 +24,7 @@ interface Migration
      *
      * @param Dialect $dialect the engine the steps are for, at its version
      *
-     * @return iterable<Statement>
+     * @return iterable<RawSql|Statement>
      */
     public function up(Dialect $dialect): iterable;
 }
