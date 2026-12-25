@@ -1,0 +1,21 @@
+{
+    "$schema": "vendor/infection/infection/resources/schema.json",
+    "source": {
+        "directories": ["src"]
+    },
+    "timeout": 10,
+    // No minMsi, as in the standard: a floor on uncovered mutants is a floor on line coverage,
+    // and that number is .coverage-floor's, which counts each test's declared targets only.
+    "minCoveredMsi": 100,
+    // Pinned rather than autodetected: Infection's PHPUnit autodetection fails on Windows,
+    // where this library is developed, and the explicit path resolves on every platform.
+    "phpUnit": {
+        "customPath": "vendor/bin/phpunit"
+    },
+    "logs": {
+        "text": "infection.log"
+    },
+    "mutators": {
+        "@default": true
+    }
+}
