@@ -2,7 +2,7 @@
 
 ## `Migration`
 
-A migration is a class that implements `Migration`. Its `up()` returns the steps of one change to the database, as builders of [rak200/sql-builder](https://github.com/rak200/sql-builder):
+A migration is a class that implements `Migration`. Its `up()` returns the steps of one change to the database. A step is a builder of [rak200/sql-builder](https://github.com/rak200/sql-builder), or a [`RawSql`](#rawsql) where the builders do not reach:
 
 ```php
 use Rak200\Migrations\Migration;
@@ -23,6 +23,28 @@ return new class implements Migration {
 - It has to give the same steps every time it is called, so it uses no date of today and no random value.
 
 The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. It is included again each time the migration is needed, so it holds no class with a name of its own.
+
+## `RawSql`
+
+A step in SQL, which each engine has its own of:
+
+```php
+use Rak200\Migrations\RawSql;
+
+yield new RawSql(
+    mariadb: 'CREATE TRIGGER …',
+    pgsql: [
+        'CREATE FUNCTION …',
+        'CREATE TRIGGER …',
+    ],
+);
+```
+
+- An engine takes one statement or a list of them. Each string holds one statement, and the server refuses two.
+- An empty list, `[]`, says that an engine has nothing to run. An engine left out is refused.
+- PostgreSQL's `?` operator is written `??`, as PDO asks, but for inside quotes and `$$ … $$`. No value is bound to raw SQL.
+
+A string by itself is not a step. `statements(Engine $engine)` gives the list for one engine.
 
 ## `Version`
 
