@@ -29,3 +29,4 @@
 /infection.json5.dist           export-ignore
 /release-please-config.json     export-ignore
 /.release-please-manifest.json  export-ignore
+# canary: a seed drifted on purpose
