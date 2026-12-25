@@ -7,7 +7,11 @@ namespace Rak200\Migrations;
 use Rak200\SqlBuilder\Common\Statement;
 use Rak200\SqlBuilder\Dialect\Dialect;
 
-/** One change to a database, written with the builders of rak200/sql-builder. */
+/**
+ * One change to a database, written with the builders of rak200/sql-builder.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
 interface Migration
 {
     /**

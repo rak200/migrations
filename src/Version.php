@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use DateTimeImmutable;
+use DateTimeZone;
 use InvalidArgumentException;
 use Stringable;
 
@@ -12,6 +13,8 @@ use Stringable;
  * The version of a migration: the UTC time it was created, as 14 digits.
  *
  * As text, versions sort in the order of their times.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
  */
 final readonly class Version implements Stringable
 {
@@ -26,8 +29,9 @@ final readonly class Version implements Stringable
         /** The time, as the 14 digits it was given in. */
         public string $value
     ) {
-        // The comparison refuses what createFromFormat() rolls over, such as a 30th of February.
-        $time = DateTimeImmutable::createFromFormat('!YmdHis', $value);
+        // The comparison refuses what createFromFormat() rolls over, such as a 30th of February. In
+        // UTC, since another time zone also rolls over the hour its summer time skips.
+        $time = DateTimeImmutable::createFromFormat('!YmdHis', $value, new DateTimeZone('UTC'));
 
         if ($time === false || $time->format('YmdHis') !== $value) {
             throw new InvalidArgumentException(

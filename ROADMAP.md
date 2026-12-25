@@ -6,7 +6,6 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 With no database:
 
-- #5 — find the migrations in their folders, in order
 - #6 — render every step before the first one runs
 - #7 — refuse a migration that drops, renames or truncates
 - #8 — notice when an applied migration changes

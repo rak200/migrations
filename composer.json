@@ -11,7 +11,8 @@
   ],
   "require": {
     "php": "^8.4",
-    "rak200/sql-builder": "^0.19.0"
+    "rak200/sql-builder": "^0.19.0",
+    "rak200/utils": "^4.4.0"
   },
   "repositories": [
     { "type": "vcs", "url": "https://github.com/rak200/sql-builder" },
