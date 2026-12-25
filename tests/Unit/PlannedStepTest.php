@@ -161,12 +161,12 @@ final class PlannedStepTest extends TestCase
 
     private static function mariaDb(): Target
     {
-        return new Target(new MariaDbDialect('10.11'));
+        return new Target(new MariaDbDialect('12.3'));
     }
 
     private static function postgres(): Target
     {
-        return new Target(new PostgresDialect('15'));
+        return new Target(new PostgresDialect('17'));
     }
 
     /** @return list<string> */

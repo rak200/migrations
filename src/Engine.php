@@ -21,8 +21,8 @@ enum Engine: string
     public function oldest(): string
     {
         return match ($this) {
-            self::MariaDB => '10.11',
-            self::PostgreSQL => '15',
+            self::MariaDB => '12.3',
+            self::PostgreSQL => '17',
         };
     }
 }

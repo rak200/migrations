@@ -62,7 +62,7 @@ final class PlannedMigrationTest extends TestCase
     {
         $migration = new PlannedMigration($this->folder->migration('yield new RawSql("SELECT {$dialect->version}");'), self::target());
 
-        $this->assertSame('SELECT 11.8', $migration->steps[0]->statements[0]->sql);
+        $this->assertSame('SELECT 12.3', $migration->steps[0]->statements[0]->sql);
     }
 
     public function testAMigrationCanHaveNoStep(): void
@@ -108,6 +108,6 @@ final class PlannedMigrationTest extends TestCase
 
     private static function target(): Target
     {
-        return new Target(new MariaDbDialect('11.8'));
+        return new Target(new MariaDbDialect('12.3'));
     }
 }

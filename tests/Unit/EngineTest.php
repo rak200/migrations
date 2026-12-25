@@ -16,7 +16,7 @@ final class EngineTest extends TestCase
 {
     public function testItKnowsTheOldestVersionOfEachEngine(): void
     {
-        $this->assertSame('10.11', Engine::MariaDB->oldest());
-        $this->assertSame('15', Engine::PostgreSQL->oldest());
+        $this->assertSame('12.3', Engine::MariaDB->oldest());
+        $this->assertSame('17', Engine::PostgreSQL->oldest());
     }
 }

@@ -54,15 +54,15 @@ A `Target` is the server a plan is for. It takes a dialect of sql-builder, with 
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 
 new Target(Dialect::fromPdo($pdo));     // the server at hand
-new Target(new MariaDbDialect('10.11')); // one that is not
+new Target(new MariaDbDialect('12.3')); // one that is not
 ```
 
 `$engine` says which `Engine` it is, and `oldest()` the first version that migrations run on:
 
 | `Engine` | `oldest()` |
 | --- | --- |
-| `Engine::MariaDB` | 10.11 |
-| `Engine::PostgreSQL` | 15 |
+| `Engine::MariaDB` | 12.3 |
+| `Engine::PostgreSQL` | 17 |
 
 Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
 
