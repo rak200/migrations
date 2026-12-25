@@ -8,7 +8,7 @@
 [![Code style](https://img.shields.io/badge/code%20style-PHP--CS--Fixer-blue?logo=php&logoColor=white)](.php-cs-fixer.dist.php)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Database migrations for PHP 8.4+, on [rak200/sql-builder](https://github.com/rak200/sql-builder), for MariaDB and PostgreSQL.
+Database migrations for PHP 8.4+, on [rak200/sql-builder](https://github.com/rak200/sql-builder), for MariaDB 12.3+ and PostgreSQL 17+.
 
 **Not usable yet.** The library has the first types of its API and no runner. Names can still change.
 
