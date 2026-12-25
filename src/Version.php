@@ -1,0 +1,44 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+use DateTimeImmutable;
+use InvalidArgumentException;
+use Stringable;
+
+/**
+ * The version of a migration: the UTC time it was created, as 14 digits.
+ *
+ * As text, versions sort in the order of their times.
+ */
+final readonly class Version implements Stringable
+{
+    /**
+     * Reads a version, and refuses what is not one.
+     *
+     * @param string $value the time as `YYYYMMDDhhmmss`, such as `20261216143000`
+     *
+     * @throws InvalidArgumentException when it is not 14 digits, or not a time that exists
+     */
+    public function __construct(
+        /** The time, as the 14 digits it was given in. */
+        public string $value
+    ) {
+        // The comparison refuses what createFromFormat() rolls over, such as a 30th of February.
+        $time = DateTimeImmutable::createFromFormat('!YmdHis', $value);
+
+        if ($time === false || $time->format('YmdHis') !== $value) {
+            throw new InvalidArgumentException(
+                "A version is a UTC time in 14 digits, such as 20261216143000; '{$value}' is not."
+            );
+        }
+    }
+
+    /** The 14 digits. */
+    public function __toString(): string
+    {
+        return $this->value;
+    }
+}

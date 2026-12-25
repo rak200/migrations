@@ -1,0 +1,54 @@
+{
+  "name": "rak200/migrations",
+  "description": "Database migrations for PHP 8.4+, on rak200/sql-builder",
+  "type": "library",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "rak200",
+      "email": "rak.ricardo@windowslive.com"
+    }
+  ],
+  "require": {
+    "php": "^8.4",
+    "rak200/sql-builder": "^0.19.0"
+  },
+  "repositories": [
+    { "type": "vcs", "url": "https://github.com/rak200/sql-builder" },
+    { "type": "vcs", "url": "https://github.com/rak200/collections" },
+    { "type": "vcs", "url": "https://github.com/rak200/utils" },
+    { "type": "vcs", "url": "https://github.com/rak200/caster" },
+    { "type": "vcs", "url": "https://github.com/rak200/coding-standard-php" }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Rak200\\Migrations\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Rak200\\Migrations\\Tests\\": "tests/"
+    }
+  },
+  "require-dev": {
+    "rak200/coding-standard-php": "^0.8.0"
+  },
+  "scripts": {
+    "lint": "php-cs-fixer fix --dry-run --diff",
+    "fix": "php-cs-fixer fix",
+    "analyse": "phpstan analyse --memory-limit=512M",
+    "test": "phpunit",
+    "coverage": "coverage-floor",
+    "scan": "rak200-scan",
+    "mutation": [
+      "Composer\\Config::disableProcessTimeout",
+      "@putenv XDEBUG_MODE=coverage",
+      "infection --threads=max"
+    ]
+  },
+  "config": {
+    "allow-plugins": {
+      "infection/extension-installer": true
+    }
+  }
+}

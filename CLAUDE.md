@@ -11,9 +11,16 @@ Guidance for Claude Code when working in this repository.
 
 ## What this repository is
 
-<!-- One paragraph: what it does and who consumes it. -->
+**rak200/migrations** is a PHP 8.4+ library that applies versioned changes to a database, written
+with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far it has the first types of
+its API, and no runner. What each class does is in [docs/](docs/README.md).
 
 ## Architecture
 
-<!-- The stable shape: directories, the units that matter, how they fit. Keep it lean —
-     volatile and narrative content belongs in ROADMAP.md, CHANGELOG.md or docs/. -->
+```
+src/               # Migration, Version
+tests/
+├── Unit/          # one class per unit, each naming what it covers
+└── Integration/   # EngineTest, on MariaDB and PostgreSQL (group `database`)
+docs/              # one page per unit, indexed by docs/README.md
+```
