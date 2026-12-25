@@ -40,7 +40,7 @@ jobs:
   # `variant` names this repository's own seed set, so conformance grades it against
   # this file and not against `php`'s.
   ci:
-    uses: rak200/.github/.github/workflows/php.yml@2.21.0
+    uses: rak200/.github/.github/workflows/php.yml@2.22.0
     with:
       variant: php-database
       php-versions: '["8.4", "8.5"]'
