@@ -130,12 +130,11 @@ final class RecordedMigrationTest extends TestCase
 
     public function testItIsRenderedForTheServerOfThen(): void
     {
-        // The library runs on no server this old, and what ran on one is still compared.
         $body = "yield new RawSql(\"SELECT '{\$dialect->version}'\");";
-        $recorded = $this->record($body, new Target(new MariaDbDialect('10.6.1')));
+        $recorded = $this->record($body, new Target(new MariaDbDialect('12.3.4')));
 
         $this->assertNull($recorded->compare($this->folder->migration($body)));
-        $this->assertSame(["SELECT '10.6.1'"], self::sql($recorded->statements()));
+        $this->assertSame(["SELECT '12.3.4'"], self::sql($recorded->statements()));
     }
 
     public function testWhatRanCanHaveDroppedSomething(): void

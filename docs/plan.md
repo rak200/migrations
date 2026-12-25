@@ -88,6 +88,6 @@ new Target(new MariaDbDialect('12.3')); // one that is not
 | `Engine::MariaDB` | 12.3 |
 | `Engine::PostgreSQL` | 17 |
 
-Any other engine is refused with an `UnsupportedTargetException`, MySQL and SQLite included. So is an older version, but by `Plan`, and not by `Target`: a migration that [ran on one](changes.md) can still be rendered for it.
+Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
 
 Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which finds what a statement drops (`refusal()`) and refuses the migration (`check()`).

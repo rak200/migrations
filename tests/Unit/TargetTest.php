@@ -25,7 +25,7 @@ use Rak200\SqlBuilder\Dialect\Sqlite\SqliteDialect;
 final class TargetTest extends TestCase
 {
     #[DataProvider('supported')]
-    public function testItTakesAServerOfEitherEngine(Dialect $dialect, Engine $engine): void
+    public function testItTakesAServerMigrationsRunOn(Dialect $dialect, Engine $engine): void
     {
         $target = new Target($dialect);
 
@@ -36,13 +36,13 @@ final class TargetTest extends TestCase
     /** @return iterable<string, array{Dialect, Engine}> */
     public static function supported(): iterable
     {
-        yield 'a MariaDB' => [new MariaDbDialect('12.3'), Engine::MariaDB];
+        yield 'the oldest MariaDB' => [new MariaDbDialect('12.3'), Engine::MariaDB];
 
         yield 'a MariaDB as its server names itself' => [new MariaDb105Dialect('12.3.4-MariaDB-ubu2404'), Engine::MariaDB];
 
-        yield 'a PostgreSQL' => [new PostgresDialect('17'), Engine::PostgreSQL];
+        yield 'the oldest PostgreSQL' => [new PostgresDialect('17'), Engine::PostgreSQL];
 
-        yield 'one that migrations no longer run on' => [new Postgres15Dialect('16.4'), Engine::PostgreSQL];
+        yield 'a later PostgreSQL' => [new Postgres15Dialect('18.1'), Engine::PostgreSQL];
     }
 
     #[DataProvider('unsupported')]
@@ -57,6 +57,10 @@ final class TargetTest extends TestCase
     /** @return iterable<string, array{Dialect, string}> */
     public static function unsupported(): iterable
     {
+        yield 'a MariaDB too old' => [new MariaDbDialect('11.8.9'), 'Migrations run on MariaDB from 12.3, and this dialect is for 11.8.9.'];
+
+        yield 'a PostgreSQL too old' => [new PostgresDialect('16.4'), 'Migrations run on PostgreSQL from 17, and this dialect is for 16.4.'];
+
         yield 'a MySQL, as Dialect::fromPdo() gives it' => [new MariaDbDialect(), 'Migrations run on MariaDB from 12.3, and this dialect has no version. Dialect::fromPdo() gives one like it for MySQL, which is not supported.'];
 
         yield 'a PostgreSQL of no version' => [new PostgresDialect(), 'Migrations run on PostgreSQL from 17, and this dialect has no version.'];
