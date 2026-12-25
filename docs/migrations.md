@@ -35,4 +35,10 @@ $version->value;   // '20261216143000'
 (string) $version; // '20261216143000'
 ```
 
+| Member | What it is |
+| --- | --- |
+| `__construct(string $value)` | reads the 14 digits, or refuses them |
+| `$value` | the 14 digits |
+| `__toString()` | the same, for a version used as text |
+
 As text, versions sort in the order of their times.
