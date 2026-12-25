@@ -21,6 +21,7 @@ return new class implements Migration {
 
 - `up()` runs nothing and receives no connection. The steps are rendered for the engine in `$dialect`.
 - It has to give the same steps every time it is called, so it uses no date of today and no random value.
+- It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
 
 The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. It is included again each time the migration is needed, so it holds no class with a name of its own.
 
