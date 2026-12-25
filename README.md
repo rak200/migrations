@@ -12,7 +12,7 @@ Database migrations for PHP 8.4+, on [rak200/sql-builder](https://github.com/rak
 
 **Not usable yet.** The library has the first types of its API and no runner. Names can still change.
 
-The reference is in [docs/](docs/README.md).
+The reference is in [docs/](docs/README.md), and what comes next in [ROADMAP.md](ROADMAP.md).
 
 ## License
 
