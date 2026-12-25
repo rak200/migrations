@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  # The full mutation run. A pull request mutates only its changed lines, so the
+  # cross-file drift a diff structurally cannot see is caught here — run it before a
+  # significant release. Not a `paths:` filter and not on the required-check path:
+  # a workflow that publishes a required check carries no filter (non-negotiable 3).
+  workflow_dispatch:
+
+# A caller CAPS the permissions of the workflow it calls: a job in the reusable
+# workflow that asks for more than this gets `startup_failure` and publishes NO
+# check at all — the required check simply never appears and the PR waits forever.
+# The PHP pipeline uploads SARIF and authenticates to Codecov by OIDC, so those two
+# are granted here and narrowed per job on the other side.
+permissions:
+  contents: read
+  security-events: write   # SARIF upload from the scanner
+  actions: read            # codeql-action reads the run (private repos)
+  id-token: write          # Codecov OIDC
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The job MUST be named `ci` and the reusable workflow's last job `gate`: together
+  # they publish the required check `ci / gate`. Pin an exact tag, never a moving alias.
+  #
+  # `php`'s caller, for a library whose code executes SQL. `databases` turns on the
+  # pipeline's database job: MariaDB and PostgreSQL beside the matrix, and the suite's
+  # `database` group run against them with every skip failing. A case reads its engine
+  # from TEST_MARIADB_DSN or TEST_POSTGRES_DSN and its account from TEST_DATABASE_USER
+  # and TEST_DATABASE_PASSWORD, and skips without them, which is right on a machine with
+  # no engines and refused here. rak200/workflow RFC 0001
+  #
+  # `variant` names this repository's own seed set, so conformance grades it against
+  # this file and not against `php`'s.
+  ci:
+    uses: rak200/.github/.github/workflows/php.yml@2.21.0
+    with:
+      variant: php-database
+      php-versions: '["8.4", "8.5"]'
+      databases: true
