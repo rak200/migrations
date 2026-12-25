@@ -39,9 +39,11 @@ final class PlannedMigrationTest extends TestCase
     public function testItRendersEveryStepInOrder(string $body): void
     {
         $file = $this->folder->migration($body);
-        $migration = new PlannedMigration($file, self::target());
+        $target = self::target();
+        $migration = new PlannedMigration($file, $target);
 
         $this->assertSame($file, $migration->file);
+        $this->assertSame($target, $migration->target);
         $this->assertSame(
             ['SELECT 1', 'SELECT 2', 'SELECT 3'],
             array_map(static fn (PlannedStep $step): string => $step->statements[0]->sql, $migration->steps)

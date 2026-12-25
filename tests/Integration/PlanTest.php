@@ -13,12 +13,16 @@ use Rak200\Migrations\Folders;
 use Rak200\Migrations\PdoText;
 use Rak200\Migrations\Plan;
 use Rak200\Migrations\PlannedStep;
+use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Target;
 use Rak200\SqlBuilder\Common\Expr;
 use Rak200\SqlBuilder\Ddl\Index;
 use Rak200\SqlBuilder\Dialect\Dialect;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
 use function array_fill;
+use function array_map;
+use function array_merge;
 
 /**
  * What a plan holds, executed on MariaDB and PostgreSQL.
@@ -30,16 +34,17 @@ use function array_fill;
 final class PlanTest extends DatabaseTestCase
 {
     #[DataProvider('engines')]
-    public function testEachKindOfStepExecutes(Engine $engine): void
+    public function testEachKindOfStepExecutes(Engine $engine, bool $recorded): void
     {
         $pdo = $this->connect($engine);
         $target = new Target(Dialect::fromPdo($pdo));
-        $plan = new Plan($target, ...new Folders(__DIR__ . '/../Fixtures', 'migrations')->migrations());
+        $migration = new Plan($target, ...new Folders(__DIR__ . '/../Fixtures', 'migrations')->migrations())->migrations[0];
+        $statements = $recorded
+            ? RecordedMigration::fromPlan($migration)->statements()
+            : array_merge(...array_map(static fn (PlannedStep $step): array => $step->statements, $migration->steps));
 
         try {
-            foreach ($plan->migrations[0]->steps as $step) {
-                $this->execute($pdo, $step);
-            }
+            $this->execute($pdo, ...$statements);
 
             $rows = $pdo->query('SELECT note FROM migrations_plan ORDER BY id');
 
@@ -51,12 +56,14 @@ final class PlanTest extends DatabaseTestCase
         }
     }
 
-    /** @return iterable<string, array{Engine}> */
+    /** @return iterable<string, array{Engine, bool}> */
     public static function engines(): iterable
     {
-        yield 'MariaDB' => [Engine::MariaDB];
+        foreach (Engine::cases() as $engine) {
+            yield $engine->name => [$engine, false];
 
-        yield 'PostgreSQL' => [Engine::PostgreSQL];
+            yield "{$engine->name}, as it is recorded" => [$engine, true];
+        }
     }
 
     public function testABuildersQuestionMarkReachesPostgresAsItsOperator(): void
@@ -64,10 +71,10 @@ final class PlanTest extends DatabaseTestCase
         $pdo = $this->connect(Engine::PostgreSQL);
         $pdo->exec('CREATE TEMPORARY TABLE migrations_plan_json (id INT, data JSONB)');
 
-        $this->execute($pdo, new PlannedStep(
+        $this->execute($pdo, ...new PlannedStep(
             Index::create('migrations_plan_key')->table('migrations_plan_json')->columns(['id'])->where(Expr::sql('data ?? {key}', key: 'plan')),
             new Target(Dialect::fromPdo($pdo))
-        ));
+        )->statements);
 
         $index = $pdo->query("SELECT indexdef FROM pg_indexes WHERE indexname = 'migrations_plan_key'");
 
@@ -85,7 +92,7 @@ final class PlanTest extends DatabaseTestCase
         $pdo = $this->connect($engine);
         $text = new PdoText($sql, $engine);
 
-        $this->assertSame($placeholders, $text->placeholders);
+        $this->assertCount($placeholders, $text->placeholders);
         $this->assertTrue($pdo->prepare($sql)->execute(array_fill(0, $placeholders, '1')));
     }
 
@@ -111,9 +118,9 @@ final class PlanTest extends DatabaseTestCase
         yield 'PostgreSQL, casts, slices and an operator' => [Engine::PostgreSQL, 1, "SELECT '{}'::jsonb ?? 'a', (ARRAY[1, 2, 3])[1:2], ?::int"];
     }
 
-    private function execute(PDO $pdo, PlannedStep $step): void
+    private function execute(PDO $pdo, PreparedStatement ...$statements): void
     {
-        foreach ($step->statements as $statement) {
+        foreach ($statements as $statement) {
             $statement->bindTo($pdo->prepare($statement->sql))->execute();
         }
     }

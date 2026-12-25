@@ -34,8 +34,12 @@ final readonly class PdoText
         [eE]'[^'\\]*+(?:(?:\\.|'')[^'\\]*+)*+'|'[^']*+'|"[^"]*+"|\$((?:[a-zA-Z_\x80-\xFF][\w\x80-\xFF]*+)?)\$[^$]*+(?:\$(?!\1\$)[^$]*+)*+\$\1\$|/\*[^*]*+(?:\*(?!/)[^*]*+)*+\*/|--[^\n]*+|::++|(?<=[a-zA-Z0-9]):\w++
         REGEX;
 
-    /** How many values PDO waits for: one for each `?`, and for each `:name`. */
-    public int $placeholders;
+    /**
+     * Where PDO waits for a value, in bytes: at each `?`, and at each `:name`.
+     *
+     * @var list<int>
+     */
+    public array $placeholders;
 
     /**
      * Where each `??` is, in bytes, which PDO sends to PostgreSQL as its `?` operator.
@@ -69,7 +73,7 @@ final readonly class PdoText
 
         [$escapes, $placeholders] = Arr::partition($found[0], static fn (array $at): bool => $at[0] === '??');
 
-        $this->placeholders = Arr::count($placeholders);
+        $this->placeholders = Arr::map($placeholders, static fn (array $at): int => $at[1]);
         $this->escapes = Arr::map($escapes, static fn (array $at): int => $at[1]);
     }
 

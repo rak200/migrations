@@ -22,6 +22,9 @@ final readonly class PlannedMigration
      */
     public array $steps;
 
+    /** The checksum of the file the steps came from. The file can change before they run. */
+    public string $fileChecksum;
+
     /**
      * Loads the migration and renders each of its steps. Nothing runs.
      *
@@ -31,8 +34,10 @@ final readonly class PlannedMigration
     public function __construct(
         /** The migration's file. */
         public MigrationFile $file,
-        Target $target
+        /** The server it is rendered for. */
+        public Target $target
     ) {
+        $this->fileChecksum = $file->checksum();
         $migration = $file->load();
         $steps = [];
 

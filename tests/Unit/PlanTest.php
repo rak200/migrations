@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Rak200\Migrations\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidMigrationException;
+use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\Migrations\Plan;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\Dialect;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 
 use function array_map;
@@ -70,5 +74,23 @@ final class PlanTest extends TestCase
     public function testWithNothingPendingItIsEmpty(): void
     {
         $this->assertSame([], new Plan(new Target(new PostgresDialect('17')))->migrations);
+        $this->assertSame([], new Plan(new Target(new MariaDbDialect('12.3')))->migrations);
+    }
+
+    #[DataProvider('tooOld')]
+    public function testItRefusesAServerThatIsTooOld(Dialect $dialect, string $message): void
+    {
+        $this->expectException(UnsupportedTargetException::class);
+        $this->expectExceptionMessageIs($message);
+
+        new Plan(new Target($dialect));
+    }
+
+    /** @return iterable<string, array{Dialect, string}> */
+    public static function tooOld(): iterable
+    {
+        yield 'MariaDB' => [new MariaDbDialect('11.8.9'), 'Migrations run on MariaDB from 12.3, and this server is 11.8.9.'];
+
+        yield 'PostgreSQL' => [new PostgresDialect('16.4'), 'Migrations run on PostgreSQL from 17, and this server is 16.4.'];
     }
 }

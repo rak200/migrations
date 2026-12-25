@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use Rak200\Migrations\Exception\InvalidMigrationException;
+use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\Utils\Arr;
 
 /**
@@ -27,14 +28,23 @@ final readonly class Plan
     /**
      * Renders every migration, and runs nothing.
      *
-     * @throws InvalidMigrationException when a step of one of them cannot be rendered, or drops, renames
-     *                                   or truncates
+     * @throws UnsupportedTargetException when the server is older than migrations run on
+     * @throws InvalidMigrationException  when a step of one of them cannot be rendered, or drops, renames
+     *                                    or truncates
      */
     public function __construct(
         /** The server the plan is for. */
         public Target $target,
         MigrationFile ...$files
     ) {
+        $oldest = $target->engine->oldest();
+
+        if (!$target->dialect->versionAtLeast($oldest)) {
+            throw new UnsupportedTargetException(
+                "Migrations run on {$target->engine->name} from {$oldest}, and this server is {$target->dialect->version}."
+            );
+        }
+
         $this->migrations = Arr::map(Arr::values($files), static function (MigrationFile $file) use ($target): PlannedMigration {
             $migration = new PlannedMigration($file, $target);
             DropGuard::check($migration, $target->engine);
