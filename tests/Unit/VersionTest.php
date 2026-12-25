@@ -10,6 +10,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Version;
 
+use function date_default_timezone_get;
+use function date_default_timezone_set;
+
 /**
  * @internal
  */
@@ -22,6 +25,20 @@ final class VersionTest extends TestCase
 
         $this->assertSame('20261216143000', $version->value);
         $this->assertSame('20261216143000', (string) $version);
+    }
+
+    public function testItReadsTheTimeInUtcWhateverTheTimeZoneOfTheMachine(): void
+    {
+        $zone = date_default_timezone_get();
+
+        // Summer time began there at midnight, so 00:30 did not exist on that day.
+        date_default_timezone_set('America/Sao_Paulo');
+
+        try {
+            $this->assertSame('20181104003000', new Version('20181104003000')->value);
+        } finally {
+            date_default_timezone_set($zone);
+        }
     }
 
     #[DataProvider('invalid')]

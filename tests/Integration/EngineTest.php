@@ -15,6 +15,8 @@ use Rak200\SqlBuilder\Ddl\Enum\DataType;
 use Rak200\SqlBuilder\Ddl\Table;
 use Rak200\SqlBuilder\Dialect\Dialect;
 
+use function getenv;
+
 /**
  * A migration's steps, executed on MariaDB and PostgreSQL.
  *

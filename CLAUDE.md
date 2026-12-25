@@ -18,7 +18,8 @@ its API, and no runner. What each class does is in [docs/](docs/README.md).
 ## Architecture
 
 ```
-src/               # Migration, Version
+src/               # Migration, Version, and Folders, which finds each MigrationFile
+└── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
 └── Integration/   # EngineTest, on MariaDB and PostgreSQL (group `database`)
