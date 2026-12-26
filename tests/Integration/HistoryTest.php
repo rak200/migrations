@@ -129,18 +129,18 @@ final class HistoryTest extends DatabaseTestCase
         $id = $history->start(new MigrationFile('20261226120000_add_plans.php'), Direction::Up, 1, self::recorded($database));
 
         $database->run('CREATE TABLE people (email VARCHAR(50) PRIMARY KEY)');
-        $database->run("INSERT INTO people VALUES ('ricardo@example.com')");
+        $database->run("INSERT INTO people VALUES ('someone@example.com')");
 
         try {
-            $database->run("INSERT INTO people VALUES ('ricardo@example.com')");
+            $database->run("INSERT INTO people VALUES ('someone@example.com')");
             $this->fail('It was taken.');
         } catch (PDOException $error) {
-            $this->assertStringContainsString('ricardo@example.com', $error->getMessage());
+            $this->assertStringContainsString('someone@example.com', $error->getMessage());
             $history->finish($id, 0, 5, $error);
         }
 
         $this->assertSame([State::Failed, $engine === Engine::MariaDB ? '1062' : '23505'], [$history->attempts()[0]->state, $history->attempts()[0]->errorCode]);
-        $this->assertStringNotContainsString('ricardo@example.com', (string) json_encode($this->rows($engine)));
+        $this->assertStringNotContainsString('someone@example.com', (string) json_encode($this->rows($engine)));
     }
 
     #[DataProvider('engines')]

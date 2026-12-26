@@ -285,7 +285,7 @@ final class HistoryTest extends TestCase
 
     public function testItAddsAnAttemptThatIsRunning(): void
     {
-        putenv('LOGNAME=ricardo');
+        putenv('LOGNAME=deployer');
         putenv('USERNAME=other');
         [$history, $pdo] = self::history(Engine::MariaDB, [self::MARIADB_START => 7]);
         $sql = RecordedSql::encode([[new PreparedStatement('SELECT 1', []), new PreparedStatement('SELECT 2', [])], [new PreparedStatement('SELECT 3', [])]]);
@@ -309,7 +309,7 @@ final class HistoryTest extends TestCase
             InstalledVersions::getPrettyVersion('rak200/sql-builder'),
             3,
             0,
-            'ricardo',
+            'deployer',
             gethostname(),
             'a25fcd5',
             '["NoDrop","StrictMode"]',
@@ -335,12 +335,12 @@ final class HistoryTest extends TestCase
     public function testItSaysWhoRunsItOnWindows(): void
     {
         putenv('LOGNAME');
-        putenv('USERNAME=ricardo');
+        putenv('USERNAME=deployer');
         [$history, $pdo] = self::history(Engine::MariaDB, [self::MARIADB_START => 9]);
 
         $history->start(new MigrationFile('20261226120000_add_plans.php'), Direction::Up, 1, new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'a', 'b', RecordedSql::encode([])));
 
-        $this->assertSame('ricardo', self::ran($pdo)[0][1][16]);
+        $this->assertSame('deployer', self::ran($pdo)[0][1][16]);
     }
 
     public function testItSaysHowFarAnAttemptGot(): void
@@ -403,8 +403,8 @@ final class HistoryTest extends TestCase
 
     private static function error(string $state, int $number): PDOException
     {
-        $error = new PDOException("SQLSTATE[{$state}]: Duplicate entry 'ricardo@example.com'");
-        $error->errorInfo = [$state, $number, "Duplicate entry 'ricardo@example.com'"];
+        $error = new PDOException("SQLSTATE[{$state}]: Duplicate entry 'someone@example.com'");
+        $error->errorInfo = [$state, $number, "Duplicate entry 'someone@example.com'"];
 
         return $error;
     }
