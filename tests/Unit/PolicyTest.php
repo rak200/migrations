@@ -106,7 +106,11 @@ final class PolicyTest extends TestCase
 
         yield 'no folder' => ["->targets(pgsql: '18')", " says no folder of migrations. folders() takes one or more, such as 'migrations'."];
 
-        yield 'a server too old' => ["->folders('a')\n->targets(mariadb: '11.8')", ', line 5: Migrations run on MariaDB from 12.3, and this dialect is for 11.8.'];
+        yield 'a MariaDB too old' => ["->folders('a')\n->targets(mariadb: '11.8')", ', line 5: Migrations run on MariaDB from 12.3 and on PostgreSQL from 18.'];
+
+        yield 'a PostgreSQL too old' => ["->folders('a')\n->targets('12.3', '17.12')", ', line 5: Migrations run on MariaDB from 12.3 and on PostgreSQL from 18.'];
+
+        yield 'a version that is none' => ["->folders('a')\n->targets(pgsql: 'latest')", ', line 5: Migrations run on MariaDB from 12.3 and on PostgreSQL from 18.'];
 
         yield 'an engine there is not' => ["->folders('a')\n->targets(mysql: '8.4')", ', line 5: Unknown named parameter $mysql'];
 

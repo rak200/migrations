@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use Closure;
+use InvalidArgumentException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
 use Rak200\Migrations\Exception\UnsupportedTargetException;
@@ -95,12 +96,20 @@ final class Policy
      */
     public function targets(?string $mariadb = null, ?string $pgsql = null, SchemaNames $schemas = SchemaNames::Prefix): self
     {
-        if ($mariadb !== null) {
-            $this->targets[Engine::MariaDB->value] = new Target(new MariaDbDialect($mariadb, $schemas));
-        }
+        try {
+            if ($mariadb !== null) {
+                $this->targets[Engine::MariaDB->value] = new Target(new MariaDbDialect($mariadb, $schemas));
+            }
 
-        if ($pgsql !== null) {
-            $this->targets[Engine::PostgreSQL->value] = new Target(new PostgresDialect($pgsql));
+            if ($pgsql !== null) {
+                $this->targets[Engine::PostgreSQL->value] = new Target(new PostgresDialect($pgsql));
+            }
+        } catch (InvalidArgumentException $error) {
+            // What sql-builder says names a class of its own, and not a server.
+            throw new UnsupportedTargetException(
+                'Migrations run on MariaDB from ' . MariaDbDialect::MINIMUM_VERSION . ' and on PostgreSQL from ' . PostgresDialect::MINIMUM_VERSION . '.',
+                previous: $error
+            );
         }
 
         return $this;

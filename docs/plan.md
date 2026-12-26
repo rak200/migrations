@@ -84,13 +84,8 @@ new Target(Dialect::fromPdo($pdo));     // the server at hand
 new Target(new MariaDbDialect('12.3')); // one that is not
 ```
 
-`$engine` says which `Engine` it is, and `oldest()` the first version that migrations run on:
+`$engine` says which `Engine` it is: `Engine::MariaDB` or `Engine::PostgreSQL`. Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included, and so is a dialect with no version.
 
-| `Engine` | `oldest()` |
-| --- | --- |
-| `Engine::MariaDB` | 12.3 |
-| `Engine::PostgreSQL` | 18 |
-
-Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
+sql-builder refuses a version before MariaDB 12.3 or PostgreSQL 18 as the dialect is made.
 
 Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which reads a statement with no comments and no quoted text (`outline()`), finds what it drops (`refusal()`) and refuses the migration (`check()`).
