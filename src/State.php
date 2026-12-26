@@ -1,0 +1,22 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+/**
+ * How an {@see Attempt} ended, or that it has not. Its value is what the history holds.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+enum State: string
+{
+    /** It began, and nothing says that it ended. With no run going on, it was cut short. */
+    case Running = 'running';
+
+    /** Every statement ran. */
+    case Done = 'done';
+
+    /** A statement failed, or something else did between two. */
+    case Failed = 'failed';
+}

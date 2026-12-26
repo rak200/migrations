@@ -28,7 +28,16 @@ use Rak200\Utils\Str;
 #[CoversClass(Database::class)]
 final class DatabaseTest extends TestCase
 {
-    private const string MARIADB_NAME = "SELECT CONCAT_WS('/', @@hostname, DATABASE())";
+    /** What PDO is set to on every connection. */
+    private const array ATTRIBUTES = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_EMULATE_PREPARES => false,
+        PDO::ATTR_CASE => PDO::CASE_NATURAL,
+        PDO::ATTR_ORACLE_NULLS => PDO::NULL_NATURAL,
+        PDO::ATTR_STRINGIFY_FETCHES => false,
+    ];
+
+    private const string MARIADB_NAME = "SELECT CONCAT(@@hostname, '/', DATABASE())";
 
     private const string MARIADB_COLLATION = 'SELECT @@collation_connection';
 
@@ -46,7 +55,7 @@ final class DatabaseTest extends TestCase
         $this->assertSame([$pdo, 'db-1/app'], [$database->pdo, $database->name]);
         $this->assertSame([Engine::MariaDB, '12.3.4'], [$database->target->engine, $database->target->dialect->version]);
         $this->assertSame([[self::MARIADB_NAME, []], [self::MARIADB_COLLATION, []], [self::MARIADB_SET, []]], $pdo->ran);
-        $this->assertSame([PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false], $pdo->attributes);
+        $this->assertSame(self::ATTRIBUTES, $pdo->attributes);
     }
 
     public function testItAsksPostgreSqlForItsNameAndThenSetsTheConnection(): void
@@ -57,7 +66,7 @@ final class DatabaseTest extends TestCase
         $this->assertSame([$pdo, '7412/app'], [$database->pdo, $database->name]);
         $this->assertSame([Engine::PostgreSQL, '18.7'], [$database->target->engine, $database->target->dialect->version]);
         $this->assertSame([[self::PGSQL_NAME, []], [self::PGSQL_SET, [null]]], $pdo->ran);
-        $this->assertSame([PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false], $pdo->attributes);
+        $this->assertSame(self::ATTRIBUTES, $pdo->attributes);
     }
 
     public function testPostgreSqlLooksWhereThePolicySays(): void
@@ -134,11 +143,21 @@ final class DatabaseTest extends TestCase
         yield 'two others' => [['db-2/app', 'db-2/test'], 'This is the database db-1/app, and the connection is for db-2/app or db-2/test. Nothing ran on it.'];
     }
 
-    public function testADatabaseThatGivesNoNameIsNotTheOneNamed(): void
+    public function testItRefusesAConnectionThatChoseNoDatabase(): void
     {
-        $this->expectException(ConnectionException::class);
+        $this->expectExceptionObject(new ConnectionException('The connection chose no database. Its DSN takes one, as in dbname=app.'));
 
-        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404'), 'production', 'db-1/app'), self::policy());
+        // The rule is about which database it is, and here there is none.
+        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404'), 'ci'), self::policy()->turnOff(Rule::RightDatabase));
+    }
+
+    public function testItRunsAStatementWithItsValues(): void
+    {
+        $pdo = new FakePdo('pgsql', '18.7', [self::PGSQL_NAME => '7412/app', 'SELECT ?' => 'answer']);
+        $database = new Database(new Connection($pdo, 'production', '7412/app'), self::policy());
+
+        $this->assertSame('answer', $database->run('SELECT ?', 'a', null, 7)->fetchColumn());
+        $this->assertSame(['SELECT ?', ['a', null, 7]], $pdo->ran[2]);
     }
 
     public function testTheLineToPasteIsCodeThatPhpReads(): void

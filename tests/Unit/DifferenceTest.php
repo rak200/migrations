@@ -100,6 +100,11 @@ final class DifferenceTest extends TestCase
             TEXT];
     }
 
+    public function testATerminalObeysNothingInWhatRan(): void
+    {
+        $this->assertStringContainsString("SELECT '\\u{1B}';", (string) self::difference(true, "\x1B", 'a'));
+    }
+
     private static function difference(bool $edited, string $ran, string $now, ?InvalidMigrationException $error = null): Difference
     {
         return new Difference(new MigrationFile('blog/20261216143000_a.php'), $edited, self::statements($ran), self::statements($now), $error);

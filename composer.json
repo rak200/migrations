@@ -12,6 +12,7 @@
   "require": {
     "php": "^8.4",
     "ext-pdo": "*",
+    "composer-runtime-api": "^2.2",
     "rak200/sql-builder": "^0.20.0",
     "rak200/utils": "^4.4.0"
   },

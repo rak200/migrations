@@ -4,7 +4,6 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 ## 0.1.0 — the core
 
-- #12 — a history of what ran, in the database it describes
 - #13 — one run at a time, with waits an operator can see and stop
 - #14 — `migrate` and `status`
 - #15 — `resolve` and `baseline`

@@ -22,7 +22,7 @@ The [command](command.md) looks for it in the current folder, or where `--config
 
 ## `Policy`
 
-These write the policy, and each call adds to the ones before:
+These write the policy. A call of `history()` or `codeVersion()` takes the place of the one before, and any other adds to it:
 
 | Method | What it says |
 | --- | --- |
@@ -31,6 +31,8 @@ These write the policy, and each call adds to the ones before:
 | `folders(string $pattern, string ...$others)` | the [folders](migrations.md#folders) of migrations, from the one the file is in |
 | `searchPath(string $schema, string ...$others)` | where PostgreSQL looks for a name with no schema, in this order. A new table goes to the first of them that is there. Without it, the server's own setting stays |
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
+| `history(string $name, bool $ownDatabase)` | where the [history](history.md#where-it-is) is, when not in the usual place |
+| `codeVersion(string\|false\|null $version)` | the version of the project's code, such as its commit, for the [history](history.md#what-it-holds). It can come from `getenv()` too, as in a [`Connection`](connection.md#connection) |
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
 | `turnOffIn(string $environment, Rule $rule, Rule ...$others)` | rules that are off in one environment alone |
 
@@ -44,6 +46,9 @@ $policy = Policy::load('/var/www/app/migrations.php');
 $policy->targets;                 // ['mariadb' => Target, 'pgsql' => Target]
 $policy->folders;                 // the Folders
 $policy->searchPath;              // the schemas of searchPath(), or none
+$policy->history;                 // the name of the history: 'migrations', or another
+$policy->historyOwnDatabase;      // whether it is in a database of its own, on MariaDB
+$policy->codeVersion;             // the version of the project's code, or null
 $policy->connection();            // calls the function of 'default'
 $policy->connection('test');      // or the one of another name
 $policy->off('production');       // the rules that are off in an environment

@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Engine;
 
 use function getenv;
+use function preg_replace;
 
 /**
  * A test that runs on MariaDB and PostgreSQL, in the `database` group.
@@ -22,18 +23,34 @@ abstract class DatabaseTestCase extends TestCase
     /**
      * The connection prepares on the server, as a run will. It waits 5 s for a lock, so that a test
      * with a transaction left open fails, and does not hang.
+     *
+     * @param null|string $database another database than the one of the DSN
      */
-    final protected function connect(Engine $engine): PDO
+    final protected function connect(Engine $engine, ?string $database = null, ?string $user = null): PDO
     {
-        $pdo = new PDO($this->dsn($engine), (string) getenv('TEST_DATABASE_USER'), (string) getenv('TEST_DATABASE_PASSWORD'), [
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        $dsn = $this->dsn($engine);
+        $pdo = new PDO(
+            $database === null ? $dsn : (string) preg_replace('~dbname=[^;]+~', "dbname={$database}", $dsn),
+            $user ?? (string) getenv('TEST_DATABASE_USER'),
+            (string) getenv('TEST_DATABASE_PASSWORD'),
+            [PDO::ATTR_EMULATE_PREPARES => false]
+        );
+
         $pdo->exec(match ($engine) {
             Engine::MariaDB => 'SET lock_wait_timeout = 5',
             Engine::PostgreSQL => "SET lock_timeout = '5s'",
         });
 
         return $pdo;
+    }
+
+    /**
+     * A connection that can make databases. On MariaDB, the pipeline's own account has rights on one
+     * alone, and `root` has the same password.
+     */
+    final protected function administrator(Engine $engine, ?string $database = null): PDO
+    {
+        return $this->connect($engine, $database, $engine === Engine::MariaDB ? 'root' : null);
     }
 
     /** Skips without the engine's DSN. */

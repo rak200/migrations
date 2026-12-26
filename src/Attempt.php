@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+use DateTimeImmutable;
+
+/**
+ * An attempt to apply a migration, or to undo it, as the {@see History} holds it.
+ *
+ * The last one of a migration is its state.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+final readonly class Attempt
+{
+    /** Takes what a row of the history holds. */
+    public function __construct(
+        /** Its number in the history. A later attempt has a higher one. */
+        public int $id,
+        /** The module of the migration, or null in a project with one folder. */
+        public ?string $module,
+        /** The version of the migration, which with its module says which one it is. */
+        public Version $version,
+        /** The name of the migration, for people. */
+        public string $name,
+        /** Whether it applies the migration or undoes it. */
+        public Direction $direction,
+        /** How it ended, or that it has not. */
+        public State $state,
+        /** The run it was part of. All that one `migrate` applied has the same number. */
+        public int $batch,
+        /** What it ran, and what tells whether the migration changed since. */
+        public RecordedMigration $recorded,
+        /** What undoes it, as JSON, or null when nothing does. */
+        public ?string $downSql,
+        /** How many statements it has. */
+        public int $total,
+        /** How many of them are known to have run. */
+        public int $done,
+        /** The code of the error that ended it: MariaDB's number, or PostgreSQL's SQLSTATE. */
+        public ?string $errorCode,
+        /** When it began, in UTC, by the clock of the server. */
+        public DateTimeImmutable $startedAt,
+        /** When it ended, or null when it has not. */
+        public ?DateTimeImmutable $finishedAt
+    ) {}
+
+    /** Whether the migration was applied, and not undone since. */
+    public function isApplied(): bool
+    {
+        return $this->direction === Direction::Up && $this->state === State::Done;
+    }
+}
