@@ -57,10 +57,10 @@ final readonly class Database
         }
 
         $off = $policy->off($connection->environment);
-        $this->name = (string) $this->run(match ($this->target->engine) {
+        $this->name = $this->ask(match ($this->target->engine) {
             Engine::MariaDB => "SELECT CONCAT_WS('/', @@hostname, DATABASE())",
             Engine::PostgreSQL => "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()",
-        })->fetchColumn();
+        });
 
         if (!Arr::contains($off, Rule::RightDatabase) && !Arr::contains($connection->databases, $this->name)) {
             throw new ConnectionException(
@@ -82,7 +82,12 @@ final readonly class Database
         // for STRICT_TRANS_TABLES, which on a table with no transactions looks at the first row alone.
         $mode = ($strict ? 'STRICT_ALL_TABLES,' : '') . 'ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';
 
-        $this->run("SET NAMES utf8mb4, autocommit = 1, sql_mode = '{$mode}'");
+        // A view keeps the collation of the connection that creates it. With another than the application's,
+        // a LIKE of the application over it fails (1267), so the one the project chose stays.
+        $collation = $this->ask('SELECT @@collation_connection');
+        $names = Str::startsWith($collation, 'utf8mb4_') ? "utf8mb4 COLLATE {$collation}" : 'utf8mb4';
+
+        $this->run("SET NAMES {$names}, autocommit = 1, sql_mode = '{$mode}'");
     }
 
     /** @param list<string> $path */
@@ -93,6 +98,12 @@ final readonly class Database
             . "set_config('search_path', COALESCE(?, current_setting('search_path')), false)",
             $path === [] ? null : Str::join(Arr::map($path, $this->target->dialect->quoteSingleIdentifier(...)), ', ')
         );
+    }
+
+    /** The one value a query gives, as text. */
+    private function ask(string $sql): string
+    {
+        return (string) $this->run($sql)->fetchColumn();
     }
 
     private function run(string $sql, ?string ...$values): PDOStatement

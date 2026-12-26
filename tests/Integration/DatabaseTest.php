@@ -157,6 +157,28 @@ final class DatabaseTest extends DatabaseTestCase
         yield 'a row after the first' => ["INSERT INTO migrations_fits VALUES ('ok'), ('longer')", '1406 Data too long', 'lon'];
     }
 
+    public function testTheApplicationReadsAViewThatAMigrationMade(): void
+    {
+        $connect = function (): PDO {
+            $pdo = $this->connect(Engine::MariaDB);
+            $pdo->exec('SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci');
+
+            return $pdo;
+        };
+        $pdo = new Database(new Connection($connect(), 'test'), self::policy()->turnOff(Rule::RightDatabase))->pdo;
+
+        try {
+            $pdo->prepare("CREATE VIEW migrations_codes AS SELECT CONCAT('n-', 1) AS code")->execute();
+
+            $rows = $connect()->query("SELECT code FROM migrations_codes WHERE code LIKE 'n-%'");
+
+            $this->assertNotFalse($rows);
+            $this->assertSame('n-1', $rows->fetchColumn());
+        } finally {
+            $pdo->prepare('DROP VIEW IF EXISTS migrations_codes')->execute();
+        }
+    }
+
     public function testPostgreSqlPutsATableInTheFirstSchemaThatIsThere(): void
     {
         $pdo = $this->database(Engine::PostgreSQL, self::policy()->searchPath('migrations nowhere', 'migrations here', 'public'))->pdo;

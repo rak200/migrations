@@ -79,7 +79,7 @@ And some names change: a container gets another hostname each time it is created
 | PostgreSQL | `standard_conforming_strings` on | a backslash in a string is only that |
 | PostgreSQL | `search_path`, when the policy has a [`searchPath()`](policy.md#policy) | a name with no schema is looked for in the same place everywhere |
 
-Anything else, such as the time zone, stays as the project set it.
+Anything else stays as the project set it, such as the time zone. So does the collation of a connection that is already in UTF-8, since a view keeps the one it was created with, and has to work with the application's.
 
 Without the strict part, MariaDB cuts a value to fit and reports success, so a column made shorter loses the end of what it holds. An old database may need that, and [`Rule::StrictMode`](policy.md#rule) turned off removes `STRICT_ALL_TABLES`.
 

@@ -18,6 +18,7 @@ use Rak200\Migrations\Rule;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\Utils\Str;
 
 /**
  * What it asks and sets. That the servers then do what it is for is for the database group to prove.
@@ -29,7 +30,9 @@ final class DatabaseTest extends TestCase
 {
     private const string MARIADB_NAME = "SELECT CONCAT_WS('/', @@hostname, DATABASE())";
 
-    private const string MARIADB_SET = "SET NAMES utf8mb4, autocommit = 1, sql_mode = 'STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'";
+    private const string MARIADB_COLLATION = 'SELECT @@collation_connection';
+
+    private const string MARIADB_SET = "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci, autocommit = 1, sql_mode = 'STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'";
 
     private const string PGSQL_NAME = "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()";
 
@@ -42,7 +45,7 @@ final class DatabaseTest extends TestCase
 
         $this->assertSame([$pdo, 'db-1/app'], [$database->pdo, $database->name]);
         $this->assertSame([Engine::MariaDB, '12.3.4'], [$database->target->engine, $database->target->dialect->version]);
-        $this->assertSame([[self::MARIADB_NAME, []], [self::MARIADB_SET, []]], $pdo->ran);
+        $this->assertSame([[self::MARIADB_NAME, []], [self::MARIADB_COLLATION, []], [self::MARIADB_SET, []]], $pdo->ran);
         $this->assertSame([PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false], $pdo->attributes);
     }
 
@@ -73,8 +76,17 @@ final class DatabaseTest extends TestCase
         new Database(new Connection($old = self::mariaDb(), 'old', 'db-1/app'), $policy);
         new Database(new Connection($other = self::mariaDb(), 'production', 'db-1/app'), $policy);
 
-        $this->assertSame("SET NAMES utf8mb4, autocommit = 1, sql_mode = 'ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'", $old->ran[1][0]);
-        $this->assertSame(self::MARIADB_SET, $other->ran[1][0]);
+        $this->assertSame(Str::replace(self::MARIADB_SET, 'STRICT_ALL_TABLES,', ''), $old->ran[2][0]);
+        $this->assertSame(self::MARIADB_SET, $other->ran[2][0]);
+    }
+
+    public function testMariaDbKeepsNoCollationOfAnotherCharacterSet(): void
+    {
+        $pdo = self::mariaDb('utf8mb3_unicode_ci');
+
+        new Database(new Connection($pdo, 'production', 'db-1/app'), self::policy());
+
+        $this->assertSame(Str::replace(self::MARIADB_SET, ' COLLATE utf8mb4_unicode_ci', ''), $pdo->ran[2][0]);
     }
 
     public function testMariaDbReadsASchemaAsThePolicySays(): void
@@ -134,7 +146,7 @@ final class DatabaseTest extends TestCase
         $this->expectException(ConnectionException::class);
         $this->expectExceptionMessageMatches("~\n  database: 'db-1/o\\\\'neil',$~D");
 
-        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', "db-1/o'neil"), 'production'), self::policy());
+        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', [self::MARIADB_NAME => "db-1/o'neil"]), 'production'), self::policy());
     }
 
     public function testItTakesAnyDatabaseWhereTheRuleIsOff(): void
@@ -147,7 +159,7 @@ final class DatabaseTest extends TestCase
 
     public function testItRefusesATransactionThatIsOpen(): void
     {
-        $pdo = new FakePdo('pgsql', '18.7', '7412/app', true);
+        $pdo = new FakePdo('pgsql', '18.7', [self::PGSQL_NAME => '7412/app'], true);
 
         try {
             new Database(new Connection($pdo, 'production', '7412/app'), self::policy());
@@ -186,14 +198,14 @@ final class DatabaseTest extends TestCase
         new Database(new Connection(self::postgreSql(), 'production', '7412/app'), Policy::create()->targets(mariadb: '12.3'));
     }
 
-    private static function mariaDb(): FakePdo
+    private static function mariaDb(string $collation = 'utf8mb4_unicode_ci'): FakePdo
     {
-        return new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', 'db-1/app');
+        return new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', [self::MARIADB_NAME => 'db-1/app', self::MARIADB_COLLATION => $collation]);
     }
 
     private static function postgreSql(): FakePdo
     {
-        return new FakePdo('pgsql', '18.7', '7412/app');
+        return new FakePdo('pgsql', '18.7', [self::PGSQL_NAME => '7412/app']);
     }
 
     private static function policy(): Policy

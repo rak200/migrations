@@ -7,7 +7,7 @@ namespace Rak200\Migrations\Tests\Fixtures;
 use PDO;
 use PDOStatement;
 
-/** A connection to no server: it keeps what is set and what is run, and gives one answer to all of it. */
+/** A connection to no server: it keeps what is set and what is run, and answers what the test says. */
 final class FakePdo extends PDO
 {
     /** @var array<int, mixed> */
@@ -19,7 +19,8 @@ final class FakePdo extends PDO
     public function __construct(
         private readonly string $driver,
         private readonly string $version,
-        public readonly ?string $answer = null,
+        /** @var array<string, string> the answer to each statement that has one */
+        public readonly array $answers = [],
         private readonly bool $inTransaction = false
     ) {}
 
@@ -60,7 +61,7 @@ final class FakePdo extends PDO
 
             public function fetchColumn(int $column = 0): ?string
             {
-                return $this->pdo->answer;
+                return $this->pdo->answers[$this->sql] ?? null;
             }
         };
     }
