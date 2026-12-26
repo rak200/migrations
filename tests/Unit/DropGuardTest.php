@@ -110,7 +110,7 @@ final class DropGuardTest extends TestCase
     /** @return iterable<string, array{0: Target, 1: Statement, 2?: string}> */
     public static function builders(): iterable
     {
-        foreach ([new Target(new MariaDbDialect('12.3')), new Target(new PostgresDialect('17'))] as $target) {
+        foreach ([new Target(new MariaDbDialect('12.3')), new Target(new PostgresDialect('18'))] as $target) {
             $name = $target->engine->name;
 
             yield "{$name}, a table dropped" => [$target, Table::drop('orders')->ifExists(), 'Keep the table'];
@@ -161,7 +161,7 @@ final class DropGuardTest extends TestCase
                 "{$file->path}, step 2: It drops a table, and its rows do not come back. Keep the table, and drop only its foreign keys."
             );
 
-            DropGuard::check(new PlannedMigration($file, new Target(new PostgresDialect('17'))), Engine::PostgreSQL);
+            DropGuard::check(new PlannedMigration($file, new Target(new PostgresDialect('18'))), Engine::PostgreSQL);
         } finally {
             $folder->remove();
         }

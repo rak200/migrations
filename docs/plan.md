@@ -86,7 +86,7 @@ new Target(new MariaDbDialect('12.3')); // one that is not
 | `Engine` | `oldest()` |
 | --- | --- |
 | `Engine::MariaDB` | 12.3 |
-| `Engine::PostgreSQL` | 17 |
+| `Engine::PostgreSQL` | 18 |
 
 Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
 

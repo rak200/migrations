@@ -178,6 +178,6 @@ final class RecordedSqlTest extends TestCase
 
     private static function target(): Target
     {
-        return new Target(new PostgresDialect('17'));
+        return new Target(new PostgresDialect('18'));
     }
 }

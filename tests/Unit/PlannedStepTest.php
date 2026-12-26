@@ -166,7 +166,7 @@ final class PlannedStepTest extends TestCase
 
     private static function postgres(): Target
     {
-        return new Target(new PostgresDialect('17'));
+        return new Target(new PostgresDialect('18'));
     }
 
     /** @return list<string> */

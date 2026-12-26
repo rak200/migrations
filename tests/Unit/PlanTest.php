@@ -37,7 +37,7 @@ final class PlanTest extends TestCase
     {
         $first = $this->folder->migration("yield new RawSql(pgsql: 'SELECT 1');", '20270101000000_b.php');
         $second = $this->folder->migration("yield new RawSql(pgsql: 'SELECT 2');", '20260101000000_a.php');
-        $target = new Target(new PostgresDialect('17'));
+        $target = new Target(new PostgresDialect('18'));
 
         $plan = new Plan($target, $first, $second);
 
@@ -54,7 +54,7 @@ final class PlanTest extends TestCase
         $this->expectException(InvalidMigrationException::class);
         $this->expectExceptionMessage("{$bad->path}, step 2: The raw SQL has nothing for PostgreSQL.");
 
-        new Plan(new Target(new PostgresDialect('17')), $good, $bad);
+        new Plan(new Target(new PostgresDialect('18')), $good, $bad);
     }
 
     public function testOneStepThatDropsStopsItToo(): void
@@ -64,11 +64,11 @@ final class PlanTest extends TestCase
         $this->expectException(InvalidMigrationException::class);
         $this->expectExceptionMessage("{$bad->path}, step 1: It drops a column");
 
-        new Plan(new Target(new PostgresDialect('17')), $bad);
+        new Plan(new Target(new PostgresDialect('18')), $bad);
     }
 
     public function testWithNothingPendingItIsEmpty(): void
     {
-        $this->assertSame([], new Plan(new Target(new PostgresDialect('17')))->migrations);
+        $this->assertSame([], new Plan(new Target(new PostgresDialect('18')))->migrations);
     }
 }
