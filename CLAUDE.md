@@ -20,7 +20,8 @@ its API, and no runner. What each class does is in [docs/](docs/README.md).
 ```
 src/               # Migration, Version, and Folders, which finds each MigrationFile;
 │                  # Plan, which renders them for a Target, with RawSql beside the builders, and
-│                  # refuses what drops, renames or truncates (DropGuard)
+│                  # refuses what drops, renames or truncates (DropGuard); RecordedMigration, what is
+│                  # recorded of one that runs, and its Difference from what the file gives later
 └── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers

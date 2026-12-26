@@ -23,9 +23,12 @@ use function str_repeat;
 #[CoversClass(PdoText::class)]
 final class PdoTextTest extends TestCase
 {
-    /** @param list<int> $escapes */
+    /**
+     * @param list<int> $placeholders
+     * @param list<int> $escapes
+     */
     #[DataProvider('texts')]
-    public function testItFindsWhatPdoDoes(Engine $engine, string $sql, int $placeholders, array $escapes = []): void
+    public function testItFindsWhatPdoDoes(Engine $engine, string $sql, array $placeholders, array $escapes = []): void
     {
         $text = new PdoText($sql, $engine);
 
@@ -34,54 +37,54 @@ final class PdoTextTest extends TestCase
         $this->assertSame($escapes, $text->escapes);
     }
 
-    /** @return iterable<string, array{0: Engine, 1: string, 2: int, 3?: list<int>}> */
+    /** @return iterable<string, array{0: Engine, 1: string, 2: list<int>, 3?: list<int>}> */
     public static function texts(): iterable
     {
         foreach (Engine::cases() as $engine) {
-            yield "{$engine->name}, none" => [$engine, 'SELECT 1', 0];
+            yield "{$engine->name}, none" => [$engine, 'SELECT 1', []];
 
-            yield "{$engine->name}, a value and a name" => [$engine, '? = :who_1', 2];
+            yield "{$engine->name}, a value and a name" => [$engine, '? = :who_1', [0, 4]];
 
-            yield "{$engine->name}, a string and its quote" => [$engine, "'it''s ?' ? ':x'", 1];
+            yield "{$engine->name}, a string and its quote" => [$engine, "'it''s ?' ? ':x'", [10]];
 
-            yield "{$engine->name}, a quoted name" => [$engine, '"a""?" ?', 1];
+            yield "{$engine->name}, a quoted name" => [$engine, '"a""?" ?', [7]];
 
-            yield "{$engine->name}, comments" => [$engine, "/* it's\n ? */ ? -- it's ?\n ?", 2];
+            yield "{$engine->name}, comments" => [$engine, "/* it's\n ? */ ? -- it's ?\n ?", [14, 27]];
 
-            yield "{$engine->name}, two colons, and a label" => [$engine, 'a::b l:LOOP [1:2] :=', 0];
+            yield "{$engine->name}, two colons, and a label" => [$engine, 'a::b l:LOOP [1:2] :=', []];
         }
 
         yield 'MariaDB, a backslash' => [Engine::MariaDB, <<<'SQL'
             'it\'s ?' ? "\"?" '\\' ?
-            SQL, 2];
+            SQL, [10, 23]];
 
-        yield 'MariaDB, a backtick' => [Engine::MariaDB, "`it's ?``?` ?", 1];
+        yield 'MariaDB, a backtick' => [Engine::MariaDB, "`it's ?``?` ?", [12]];
 
-        yield 'MariaDB, a number sign' => [Engine::MariaDB, "# it's ?\n ?", 1];
+        yield 'MariaDB, a number sign' => [Engine::MariaDB, "# it's ?\n ?", [10]];
 
-        yield 'MariaDB, two hyphens with no space are no comment' => [Engine::MariaDB, "1--?\n--\n?", 2];
+        yield 'MariaDB, two hyphens with no space are no comment' => [Engine::MariaDB, "1--?\n--\n?", [3, 8]];
 
-        yield 'MariaDB, and it has no ?? operator' => [Engine::MariaDB, 'a ?? b', 2];
+        yield 'MariaDB, and it has no ?? operator' => [Engine::MariaDB, 'a ?? b', [2, 3]];
 
         yield 'PostgreSQL, a backslash is one only after an E' => [Engine::PostgreSQL, <<<'SQL'
             '\' ? E'it\'s ''\'?' ? e'\\' ?
-            SQL, 3];
+            SQL, [4, 21, 29]];
 
-        yield 'PostgreSQL, between dollars' => [Engine::PostgreSQL, "\$\$ it's\n ? \$\$ ? \$a1\$ \$\$ ? \$b\$ \$a1\$ ? \$é\$?\$é\$", 2];
+        yield 'PostgreSQL, between dollars' => [Engine::PostgreSQL, "\$\$ it's\n ? \$\$ ? \$a1\$ \$\$ ? \$b\$ \$a1\$ ? \$é\$?\$é\$", [14, 35]];
 
-        yield 'PostgreSQL, a parameter of a function' => [Engine::PostgreSQL, '$1 ? $2', 1];
+        yield 'PostgreSQL, a parameter of a function' => [Engine::PostgreSQL, '$1 ? $2', [3]];
 
-        yield 'PostgreSQL, two hyphens' => [Engine::PostgreSQL, "1--?\n?", 1];
+        yield 'PostgreSQL, two hyphens' => [Engine::PostgreSQL, "1--?\n?", [5]];
 
-        yield 'PostgreSQL, its ? operators' => [Engine::PostgreSQL, "a ?? '??' ??| ? ??&", 1, [2, 10, 16]];
+        yield 'PostgreSQL, its ? operators' => [Engine::PostgreSQL, "a ?? '??' ??| ? ??&", [14], [2, 10, 16]];
     }
 
     public function testItReadsLongText(): void
     {
         $body = str_repeat('it is $ * 1, ', 100_000);
 
-        $this->assertSame(1, new PdoText("/*{$body}*/ ?", Engine::MariaDB)->placeholders);
-        $this->assertSame(1, new PdoText('$$' . $body . '$$ ?', Engine::PostgreSQL)->placeholders);
+        $this->assertSame([1_300_005], new PdoText("/*{$body}*/ ?", Engine::MariaDB)->placeholders);
+        $this->assertSame([1_300_005], new PdoText('$$' . $body . '$$ ?', Engine::PostgreSQL)->placeholders);
     }
 
     public function testItSaysWhenATextIsTooLongToRead(): void

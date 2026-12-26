@@ -55,7 +55,7 @@ final readonly class PlannedStep
         };
 
         foreach ($this->statements as $statement) {
-            $placeholders = new PdoText($statement->sql, $target->engine)->placeholders;
+            $placeholders = Arr::count(new PdoText($statement->sql, $target->engine)->placeholders);
             $values = Arr::count($statement->parameters);
 
             if ($placeholders !== $values) {

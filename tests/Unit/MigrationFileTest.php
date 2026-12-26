@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Unit;
 
+use ParseError;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+
+use function hash;
 
 /**
  * @internal
@@ -105,6 +108,35 @@ final class MigrationFileTest extends TestCase
         yield 'another object' => ['<?php return new stdClass();', 'stdClass'];
 
         yield 'a name' => ['<?php return Rak200\Migrations\Migration::class;', 'string'];
+    }
+
+    public function testItNamesTheFileThatCannotBeIncluded(): void
+    {
+        $path = $this->folder->write('20261216143000_a.php', "<?php\n\nreturn new class {");
+
+        try {
+            new MigrationFile($path)->load();
+            $this->fail('It was loaded.');
+        } catch (InvalidMigrationException $error) {
+            $this->assertInstanceOf(ParseError::class, $error->getPrevious());
+            $this->assertSame("{$path}: {$error->getPrevious()->getMessage()}, in {$path} on line 3", $error->getMessage());
+        }
+    }
+
+    #[DataProvider('lineEndings')]
+    public function testItsChecksumIsOfWhatItHoldsWhateverTheLineEndings(string $content, string $same): void
+    {
+        $file = new MigrationFile($this->folder->write('20261216143000_a.php', $content));
+
+        $this->assertSame(hash('sha256', $same), $file->checksum());
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function lineEndings(): iterable
+    {
+        yield 'Unix' => ["<?php\nreturn 1;\n", "<?php\nreturn 1;\n"];
+
+        yield 'Windows' => ["<?php\r\nreturn 1;\r\n", "<?php\nreturn 1;\n"];
     }
 
     public function testTheFileSeesNoVariableButItsPath(): void

@@ -20,7 +20,7 @@ return new class implements Migration {
 ```
 
 - `up()` runs nothing and receives no connection. The steps are rendered for the engine in `$dialect`.
-- It has to give the same steps every time it is called, so it uses no date of today and no random value.
+- It has to give the same steps every time it is called, for years: it is rendered again after it ran, to [notice a change](changes.md). So it uses no date of today, no random value, and no class of the application, which can change.
 - It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
 
 The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. It is included again each time the migration is needed, so it holds no class with a name of its own.
@@ -103,4 +103,5 @@ What `Folders` gives for each migration. Its module and its version identify it,
 | --- | --- |
 | `__construct(string $path, ?string $module = null)` | reads the name of the file, and not yet the file |
 | `$path`, `$module`, `$version`, `$name` | who the migration is |
-| `load()` | includes the file and gives its `Migration`, or throws an `InvalidMigrationException` when it returns anything else |
+| `load()` | includes the file and gives its `Migration`, or throws an `InvalidMigrationException` when it returns anything else or cannot be included |
+| `checksum()` | the SHA-256 of what the file holds, whatever its line endings |
