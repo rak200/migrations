@@ -6,6 +6,8 @@ namespace Rak200\Migrations;
 
 use Closure;
 use InvalidArgumentException;
+use PDOException;
+use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
 use Rak200\Migrations\Exception\UnsupportedTargetException;
@@ -15,6 +17,7 @@ use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
 use Rak200\Utils\Path;
+use Rak200\Utils\Regex;
 use Rak200\Utils\Str;
 
 use function get_debug_type;
@@ -39,6 +42,13 @@ final class Policy
 
     /** Where the migrations are. */
     public private(set) Folders $folders;
+
+    /**
+     * Where PostgreSQL looks for a name with no schema. With none, the server's own setting stays.
+     *
+     * @var list<string>
+     */
+    public private(set) array $searchPath = [];
 
     /** @var list<string> */
     private array $patterns = [];
@@ -106,10 +116,7 @@ final class Policy
             }
         } catch (InvalidArgumentException $error) {
             // What sql-builder says names a class of its own, and not a server.
-            throw new UnsupportedTargetException(
-                'Migrations run on MariaDB from ' . MariaDbDialect::MINIMUM_VERSION . ' and on PostgreSQL from ' . PostgresDialect::MINIMUM_VERSION . '.',
-                previous: $error
-            );
+            throw new UnsupportedTargetException(Target::SERVERS . '.', previous: $error);
         }
 
         return $this;
@@ -125,6 +132,17 @@ final class Policy
     {
         $this->patterns = [...$this->patterns, $pattern, ...Arr::values($others)];
         $this->folders = new Folders('.', ...$this->patterns);
+
+        return $this;
+    }
+
+    /**
+     * Adds schemas where PostgreSQL looks for a name that has none, in this order. A new table goes to
+     * the first of them that is there.
+     */
+    public function searchPath(string $schema, string ...$others): self
+    {
+        $this->searchPath = [...$this->searchPath, $schema, ...Arr::values($others)];
 
         return $this;
     }
@@ -186,8 +204,9 @@ final class Policy
     /**
      * Connects to a database, with the function the project gave for that name.
      *
-     * @throws InvalidPolicyException when there is no such connection, or it does not say which
-     *                                database it is, unless {@see Rule::RightDatabase} is off
+     * @throws InvalidPolicyException when there is no such connection, or the function gives anything else
+     * @throws ConnectionException    when it fails, with the code alone. What the driver says, in the
+     *                                previous exception, can name the user and the server
      */
     public function connection(string $name = 'default'): Connection
     {
@@ -197,14 +216,16 @@ final class Policy
             throw new InvalidPolicyException("The policy has no connection named '{$name}'. " . ($names === '' ? 'connect() adds one.' : "It has: {$names}."));
         }
 
-        $connection = $this->connections[$name]();
+        try {
+            $connection = $this->connections[$name]();
+        } catch (PDOException $error) {
+            $code = Regex::matchOrNull('~^(?:SQLSTATE\[\w+\](?: \[\d+\]|: [^:]+: \d+)?|could not find driver)~', $error->getMessage())[0] ?? 'it gave no code';
+
+            throw new ConnectionException("The connection '{$name}' failed: {$code}.", previous: $error);
+        }
 
         if (!$connection instanceof Connection) {
             throw new InvalidPolicyException("The connection '{$name}' has to be a " . Connection::class . ', and is ' . get_debug_type($connection) . '.');
-        }
-
-        if ($connection->database === null && !Arr::contains($this->off($connection->environment), Rule::RightDatabase)) {
-            throw new InvalidPolicyException("The connection '{$name}' has to say the name of its database, and does not.");
         }
 
         return $connection;

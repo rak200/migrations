@@ -21,6 +21,13 @@ use function get_debug_type;
  */
 final readonly class Target
 {
+    /**
+     * What migrations run on, for a message to start with.
+     *
+     * @internal
+     */
+    public const string SERVERS = 'Migrations run on MariaDB from ' . MariaDbDialect::MINIMUM_VERSION . ' and on PostgreSQL from ' . PostgresDialect::MINIMUM_VERSION;
+
     /** The dialect's engine. */
     public Engine $engine;
 

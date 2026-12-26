@@ -6,10 +6,12 @@ namespace Rak200\Migrations\Tests\Unit;
 
 use Closure;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Connection;
+use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
 use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\Policy;
@@ -19,6 +21,7 @@ use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
 
+use function array_keys;
 use function array_map;
 
 /**
@@ -171,18 +174,6 @@ final class PolicyTest extends TestCase
             'tset',
             "The policy has no connection named 'tset'. It has: default, test.",
         ];
-
-        yield 'a database with no name' => [
-            static fn (): Policy => Policy::create()->connect('default', $unnamed),
-            'default',
-            "The connection 'default' has to say the name of its database, and does not.",
-        ];
-
-        yield 'a database with no name, with the rule off elsewhere' => [
-            static fn (): Policy => Policy::create()->connect('default', $unnamed)->turnOffIn('ci', Rule::RightDatabase)->turnOff(Rule::NoDrop),
-            'default',
-            "The connection 'default' has to say the name of its database, and does not.",
-        ];
     }
 
     public function testItRefusesAFunctionThatGivesAnythingElse(): void
@@ -194,14 +185,38 @@ final class PolicyTest extends TestCase
         $policy->connection();
     }
 
-    public function testADatabaseNeedsNoNameWhereItsRuleIsOff(): void
+    #[DataProvider('failures')]
+    public function testAFailureToConnectSaysItsCodeAlone(string $driver, string $code): void
     {
-        $connection = new Connection(self::createStub(PDO::class), 'ci');
+        $failure = new PDOException($driver);
 
-        $this->assertSame(
-            $connection,
-            Policy::create()->connect('default', static fn (): Connection => $connection)->turnOffIn('ci', Rule::RightDatabase)->connection()
-        );
+        try {
+            Policy::create()->connect('default', static fn (): Connection => throw $failure)->connection();
+            $this->fail('It connected.');
+        } catch (ConnectionException $error) {
+            $this->assertSame("The connection 'default' failed: {$code}.", $error->getMessage());
+            $this->assertSame($failure, $error->getPrevious());
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> what the driver says, and what is said of it */
+    public static function failures(): iterable
+    {
+        yield 'MariaDB' => ["SQLSTATE[HY000] [1045] Access denied for user 'app'@'10.0.0.7' (using password: YES)", 'SQLSTATE[HY000] [1045]'];
+
+        yield 'PostgreSQL' => ['SQLSTATE[08006] [7] connection to server at "db-1" (10.0.0.7), port 5432 failed: FATAL:  password authentication failed for user "app"', 'SQLSTATE[08006] [7]'];
+
+        yield 'a statement of the function' => ["SQLSTATE[HY000]: General error: 1298 Unknown or incorrect time zone: 'Mars'", 'SQLSTATE[HY000]: General error: 1298'];
+
+        yield 'a PHP with no driver' => ['could not find driver', 'could not find driver'];
+
+        yield 'one of the project' => ['The user app cannot reach db-1. SQLSTATE[HY000] [1045]', 'it gave no code'];
+    }
+
+    public function testItSaysWherePostgreSqlLooksForAName(): void
+    {
+        $this->assertSame([], Policy::create()->searchPath);
+        $this->assertSame(['app', 'shared', 'public'], Policy::create()->searchPath('app')->searchPath(...['shared', 'last' => 'public'])->searchPath);
     }
 
     private function load(string $calls): Policy
