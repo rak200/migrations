@@ -7,6 +7,7 @@ namespace Rak200\Migrations;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
+use Rak200\Utils\Dt;
 use Stringable;
 
 /**
@@ -38,6 +39,20 @@ final readonly class Version implements Stringable
                 "A version is a UTC time in 14 digits, such as 20261216143000; '{$value}' is not."
             );
         }
+    }
+
+    /**
+     * The version of a migration made now, to run after another one, such as the newest of a project.
+     *
+     * It is a second after that one when its time has not come yet: two can be made in the same
+     * second, and on machines whose clocks differ.
+     */
+    public static function next(?self $after = null): self
+    {
+        $now = Dt::now(new DateTimeZone('UTC'));
+        $next = $after === null ? $now : Dt::addSeconds(Dt::parse("{$after->value} UTC", 'YmdHis e'), 1);
+
+        return new self(Dt::format(Dt::max($now, $next), 'YmdHis'));
     }
 
     /** The 14 digits. */

@@ -27,6 +27,7 @@
       "Rak200\\Migrations\\": "src/"
     }
   },
+  "bin": ["bin/migrations"],
   "autoload-dev": {
     "psr-4": {
       "Rak200\\Migrations\\Tests\\": "tests/"

@@ -12,6 +12,7 @@ use Rak200\Migrations\Version;
 
 use function date_default_timezone_get;
 use function date_default_timezone_set;
+use function gmdate;
 
 /**
  * @internal
@@ -39,6 +40,39 @@ final class VersionTest extends TestCase
         } finally {
             date_default_timezone_set($zone);
         }
+    }
+
+    #[DataProvider('past')]
+    public function testTheNextOneIsNowInUtc(?Version $after): void
+    {
+        $zone = date_default_timezone_get();
+        date_default_timezone_set('America/Sao_Paulo');
+
+        try {
+            $start = gmdate('YmdHis');
+            $next = Version::next($after)->value;
+
+            $this->assertGreaterThanOrEqual($start, $next);
+            $this->assertLessThanOrEqual(gmdate('YmdHis'), $next);
+        } finally {
+            date_default_timezone_set($zone);
+        }
+    }
+
+    /** @return iterable<string, array{?Version}> */
+    public static function past(): iterable
+    {
+        yield 'after none' => [null];
+
+        yield 'after an old one' => [new Version('20200101000000')];
+    }
+
+    public function testTheNextOneComesAfterOneWhoseTimeHasNotCome(): void
+    {
+        $now = new Version(gmdate('YmdHis'));
+
+        $this->assertGreaterThan($now->value, Version::next($now)->value);
+        $this->assertSame('21000101000000', Version::next(new Version('20991231235959'))->value);
     }
 
     #[DataProvider('invalid')]

@@ -4,14 +4,20 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Unit;
 
+use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Folders;
 use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 
 use function array_map;
+use function file_get_contents;
+use function gmdate;
 
 /**
  * @internal
@@ -172,6 +178,157 @@ final class FoldersTest extends TestCase
         $this->expectExceptionMessage("A pattern of folders takes one *, which names the module; 'src/*/*' has more.");
 
         new Folders($this->folder->path, 'src/*/*');
+    }
+
+    public function testItWritesANewMigrationAndTheFolderItGoesIn(): void
+    {
+        $start = gmdate('YmdHis');
+        $file = new Folders($this->folder->path, 'database/migrations')->create('add_plan_to_users');
+
+        $this->assertSame("{$this->folder->path}/database/migrations/{$file->version}_add_plan_to_users.php", $file->path);
+        $this->assertGreaterThanOrEqual($start, $file->version->value);
+        $this->assertNull($file->module);
+        $this->assertSame(<<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            use Rak200\Migrations\Migration;
+            use Rak200\SqlBuilder\Dialect\Dialect;
+
+            return new class implements Migration {
+                public function up(Dialect $dialect): iterable
+                {
+                    throw new LogicException('This migration has no steps yet.');
+                }
+            };
+
+            PHP, file_get_contents($file->path));
+    }
+
+    public function testANewMigrationCannotRunBeforeItsStepsAreWritten(): void
+    {
+        $file = new Folders($this->folder->path, 'migrations')->create('a');
+
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('This migration has no steps yet.');
+
+        $file->load()->up(new PostgresDialect('18'));
+    }
+
+    #[DataProvider('names')]
+    public function testANameCanBeTypedInOtherWays(string $name): void
+    {
+        $this->assertSame('add_plan_to_users', new Folders($this->folder->path, 'migrations')->create($name)->name);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function names(): iterable
+    {
+        yield 'as a class' => ['AddPlanToUsers'];
+
+        yield 'with hyphens' => ['add-plan-to-users'];
+
+        yield 'as a sentence' => ['Add plan to users'];
+    }
+
+    #[DataProvider('wrongNames')]
+    public function testItRefusesANameThatAFileCannotHave(string $name): void
+    {
+        try {
+            new Folders($this->folder->path, 'migrations')->create($name);
+            $this->fail('It was written.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame("The name of a migration has letters with no accent, digits and _, such as add_plan_to_users; '{$name}' is not one.", $error->getMessage());
+            $this->assertDirectoryDoesNotExist("{$this->folder->path}/migrations");
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function wrongNames(): iterable
+    {
+        yield 'none' => [''];
+
+        yield 'with an accent' => ['preço'];
+
+        yield 'of another folder' => ['../a'];
+
+        yield 'with an extension' => ['a.php'];
+    }
+
+    public function testANewMigrationRunsAfterEveryOther(): void
+    {
+        $this->folder->write('modules/blog/migrations/20991231235959_a.php');
+        $this->folder->write('modules/shop/migrations/20260101000000_b.php');
+
+        $file = new Folders($this->folder->path, 'modules/*/migrations')->create('c', 'shop');
+
+        $this->assertSame("{$this->folder->path}/modules/shop/migrations/21000101000000_c.php", $file->path);
+        $this->assertSame('shop', $file->module);
+    }
+
+    public function testTheFirstMigrationOfAModuleCreatesItsFolder(): void
+    {
+        $this->folder->mkdir('migrations');
+        $this->folder->mkdir('modules/blog');
+
+        $file = new Folders($this->folder->path, 'migrations', 'modules/*/migrations')->create('a', 'blog');
+
+        $this->assertSame("{$this->folder->path}/modules/blog/migrations/{$file->version}_a.php", $file->path);
+    }
+
+    public function testWithNoModuleItGoesToTheFirstFolderWithNoStar(): void
+    {
+        $this->folder->mkdir('modules/blog');
+        $this->folder->mkdir('second');
+
+        $file = new Folders($this->folder->path, 'modules/*', 'first', 'second')->create('a');
+
+        $this->assertSame("{$this->folder->path}/first/{$file->version}_a.php", $file->path);
+    }
+
+    #[DataProvider('wrongModules')]
+    public function testItRefusesAModuleThereIsNot(string $pattern, ?string $module, string $message): void
+    {
+        $this->folder->mkdir('modules/blog');
+        $this->folder->mkdir('modules/shop/migrations');
+        $this->folder->write('modules/README.md', 'a file, and not a module');
+        $this->folder->mkdir('none');
+        $this->folder->mkdir('other');
+
+        try {
+            new Folders($this->folder->path, $pattern)->create('a', $module);
+            $this->fail('It was written.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame($message, $error->getMessage());
+        }
+    }
+
+    /** @return iterable<string, array{string, ?string, string}> */
+    public static function wrongModules(): iterable
+    {
+        yield 'not said' => ['modules/*/migrations', null, 'Say which module the migration is for. The project has: blog, shop.'];
+
+        yield 'typed wrong' => ['modules/*/migrations', 'blgo', "There is no module 'blgo'. The project has: blog, shop."];
+
+        yield 'a folder that is somewhere else' => ['modules/*/migrations', '../other', "There is no module '../other'. The project has: blog, shop."];
+
+        yield 'a file' => ['modules/*', 'README.md', "There is no module 'README.md'. The project has: blog, shop."];
+
+        yield 'where there is none' => ['none/*', 'blog', "There is no module 'blog'. The project has none."];
+
+        yield 'where there are no modules' => ['migrations', 'blog', "There is no module 'blog'. The project has none."];
+    }
+
+    public function testItSaysEachModuleOnceAndNothingOfTheProjectsOwnFolder(): void
+    {
+        $this->folder->mkdir('a/blog');
+        $this->folder->mkdir('b/blog');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageIs("There is no module 'c'. The project has: blog.");
+
+        new Folders($this->folder->path, 'migrations', 'a/*', 'b/*')->create('a', 'c');
     }
 
     /** @return list<array{?string, string}> the module and the name of each migration */

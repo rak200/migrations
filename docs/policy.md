@@ -18,7 +18,7 @@ return Policy::create()
 
 The file is tracked with the code, so a password never goes in it. The function of `connect()` says where to find one, such as an environment variable.
 
-No command looks for the file yet. `Policy::load()` reads it.
+The [command](command.md) looks for it in the current folder, or where `--config=` says, and `Policy::load()` reads it.
 
 ## `Policy`
 

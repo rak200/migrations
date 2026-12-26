@@ -15,7 +15,8 @@ $target = new Target(Dialect::fromPdo($pdo));
 $plan = new Plan($target, $folders->migrations());
 
 foreach ($plan->migrations as $migration) {
-    $migration->file; // the MigrationFile
+    $migration->file;          // the MigrationFile
+    $migration->inTransaction; // whether a failure undoes all of it
 
     foreach ($migration->steps as $step) {
         $step->source; // the builder or the RawSql, as the migration gave it
@@ -29,7 +30,9 @@ foreach ($plan->migrations as $migration) {
 }
 ```
 
-`$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. The parts of a plan are a `PlannedMigration` for each file, a `PlannedStep` for each step, and sql-builder's `PreparedStatement` for each statement. A step can have several: PostgreSQL creates a table and its index in two.
+`$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. On PostgreSQL every migration runs in a transaction. On MariaDB only one whose steps are all builders that read or write rows does, since a change to a table commits by itself, and raw SQL can be one.
+
+The parts of a plan are a `PlannedMigration` for each file, a `PlannedStep` for each step, and sql-builder's `PreparedStatement` for each statement. A step can have several: PostgreSQL creates a table and its index in two.
 
 ## What it refuses
 
@@ -90,4 +93,4 @@ new Target(new MariaDbDialect('12.3')); // one that is not
 
 Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included.
 
-Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which finds what a statement drops (`refusal()`) and refuses the migration (`check()`).
+Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which reads a statement with no comments and no quoted text (`outline()`), finds what it drops (`refusal()`) and refuses the migration (`check()`).
