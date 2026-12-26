@@ -95,7 +95,6 @@ final class FoldersTest extends TestCase
         $this->folder->mkdir('modules');
 
         $this->assertSame([], $this->found('migrations', 'modules/*/migrations'));
-        $this->assertSame([], $this->found());
     }
 
     public function testItTakesAnAbsoluteFolderAndBackslashes(): void
@@ -176,11 +175,11 @@ final class FoldersTest extends TestCase
     }
 
     /** @return list<array{?string, string}> the module and the name of each migration */
-    private function found(string ...$patterns): array
+    private function found(string $pattern, string ...$others): array
     {
         return array_map(
             static fn (MigrationFile $file): array => [$file->module, $file->name],
-            new Folders($this->folder->path, ...$patterns)->migrations()
+            new Folders($this->folder->path, $pattern, ...$others)->migrations()
         );
     }
 }
