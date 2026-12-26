@@ -20,6 +20,7 @@ use Rak200\SqlBuilder\Common\Statement;
 use Rak200\SqlBuilder\Ddl\Check;
 use Rak200\SqlBuilder\Ddl\Column;
 use Rak200\SqlBuilder\Ddl\Enum\DataType;
+use Rak200\SqlBuilder\Ddl\EnumType;
 use Rak200\SqlBuilder\Ddl\Index;
 use Rak200\SqlBuilder\Ddl\Schema;
 use Rak200\SqlBuilder\Ddl\Sequence;
@@ -143,6 +144,10 @@ final class DropGuardTest extends TestCase
 
             yield "{$name}, rows deleted" => [$target, Delete::create()->from('orders')];
         }
+
+        yield 'PostgreSQL, a type dropped' => [$target, EnumType::drop('order_status')];
+
+        yield 'PostgreSQL, a type dropped with its columns' => [$target, EnumType::drop('order_status')->cascade(), 'Without CASCADE'];
 
         yield 'PostgreSQL, a schema dropped' => [$target, Schema::drop('shop'), 'Keep the schema'];
 

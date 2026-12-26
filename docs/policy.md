@@ -50,7 +50,7 @@ $policy->off();                   // the rules that are off in every one
 
 `load()` refuses a file with something missing or wrong, before anything runs. An `InvalidPolicyException` says what it is, and the line:
 
-> /var/www/app/migrations.php, line 7: Migrations run on MariaDB from 12.3, and this dialect is for 11.8.
+> /var/www/app/migrations.php, line 7: Migrations run on MariaDB from 12.3 and on PostgreSQL from 18.
 
 `connection()` refuses a name that the file does not have.
 

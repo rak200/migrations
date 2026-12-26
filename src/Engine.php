@@ -16,13 +16,4 @@ enum Engine: string
 
     /** PostgreSQL. */
     case PostgreSQL = 'pgsql';
-
-    /** The oldest version that migrations run on. */
-    public function oldest(): string
-    {
-        return match ($this) {
-            self::MariaDB => '12.3',
-            self::PostgreSQL => '18',
-        };
-    }
 }

@@ -25,10 +25,9 @@ final readonly class Target
     public Engine $engine;
 
     /**
-     * Takes the dialect of a server that migrations run on.
+     * Takes the dialect of a server that migrations run on. A dialect itself refuses a version too old.
      *
-     * @throws UnsupportedTargetException for any other engine, MySQL included, and for a version
-     *                                    before the engine's {@see Engine::oldest()}
+     * @throws UnsupportedTargetException for any other engine, MySQL included, and for a dialect with no version
      */
     public function __construct(
         /** The dialect the steps are rendered with, at the server's version. */
@@ -42,16 +41,12 @@ final readonly class Target
             ),
         };
 
-        if ($dialect->versionAtLeast($this->engine->oldest())) {
-            return;
+        // It would render for the oldest version, and the server can be a MySQL.
+        if ($dialect->version === null) {
+            throw new UnsupportedTargetException(
+                "A target needs the version of its server, and this dialect of {$this->engine->name} has none."
+                . ($this->engine === Engine::MariaDB ? ' Dialect::fromPdo() gives one like it for MySQL, which is not supported.' : '')
+            );
         }
-
-        throw new UnsupportedTargetException(
-            "Migrations run on {$this->engine->name} from {$this->engine->oldest()}, and this dialect " . match (true) {
-                $dialect->version !== null => "is for {$dialect->version}.",
-                $this->engine === Engine::MariaDB => 'has no version. Dialect::fromPdo() gives one like it for MySQL, which is not supported.',
-                default => 'has no version.',
-            }
-        );
     }
 }

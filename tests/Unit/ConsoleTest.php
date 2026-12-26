@@ -224,7 +224,7 @@ final class ConsoleTest extends TestCase
         $this->folder->write('config/a=b.php', "<?php\nreturn Rak200\\Migrations\\Policy::create()->targets(pgsql: '15');");
 
         $this->assertSame([ExitCode::Failed, '', <<<'TEXT'
-            config/a=b.php, line 2: Migrations run on PostgreSQL from 18, and this dialect is for 15.
+            config/a=b.php, line 2: Migrations run on MariaDB from 12.3 and on PostgreSQL from 18.
 
             When it is corrected, this checks every migration:
 
