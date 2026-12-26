@@ -7,4 +7,5 @@
 | [The command](command.md) | writing a migration, printing its SQL and checking them all, in a terminal or a pipeline |
 | [The policy file](policy.md) | what a project says of its migrations: folders, servers, connections, and the rules that are off |
 | [The connection](connection.md) | the database a project means and the one it reached, what is set on it, and a failure to connect |
+| [The history](history.md) | the table of what ran on a database: where it is, what it holds, and when it is refused |
 | [When an applied migration changes](changes.md) | what is recorded of a migration, and how a change in it is noticed later |

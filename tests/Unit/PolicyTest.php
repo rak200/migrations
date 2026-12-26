@@ -20,6 +20,7 @@ use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\Utils\Str;
 
 use function array_keys;
 use function array_map;
@@ -217,6 +218,60 @@ final class PolicyTest extends TestCase
     {
         $this->assertSame([], Policy::create()->searchPath);
         $this->assertSame(['app', 'shared', 'public'], Policy::create()->searchPath('app')->searchPath(...['shared', 'last' => 'public'])->searchPath);
+    }
+
+    public function testItSaysWhereTheHistoryIs(): void
+    {
+        $said = static fn (Policy $policy): array => [$policy->history, $policy->historyOwnDatabase];
+        $longest = Str::repeat('a', 56);
+
+        $this->assertSame(['migrations', false], $said(Policy::create()));
+        $this->assertSame(['blog', false], $said(Policy::create()->history('blog')));
+        $this->assertSame(['migrations', true], $said(Policy::create()->history('blog')->history(ownDatabase: true)));
+        $this->assertSame([$longest, false], $said(Policy::create()->history($longest)));
+        $this->assertSame(['b_2', false], $said(Policy::create()->history('b_2')));
+    }
+
+    #[DataProvider('otherHistories')]
+    public function testItRefusesAHistoryThatAnEngineWouldNameInAnotherWay(string $name): void
+    {
+        $this->expectExceptionObject(new InvalidPolicyException("The name of the history has lower-case letters, digits and _, starts with a letter, and has up to 56 of them; '{$name}' does not."));
+
+        Policy::create()->history($name);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherHistories(): iterable
+    {
+        yield 'none' => [''];
+
+        yield 'upper case' => ['Blog'];
+
+        yield 'a schema and a table' => ['blog.history'];
+
+        yield 'a digit first' => ['2blog'];
+
+        yield 'the end of a line' => ["blog\n"];
+
+        yield 'too long' => [Str::repeat('a', 57)];
+    }
+
+    #[DataProvider('versions')]
+    public function testItSaysWhichCodeRuns(false|string|null $given, ?string $version): void
+    {
+        $this->assertSame($version, Policy::create()->codeVersion('before')->codeVersion($given)->codeVersion);
+    }
+
+    /** @return iterable<string, array{null|false|string, ?string}> */
+    public static function versions(): iterable
+    {
+        yield 'a commit, from a file that ends in a new line' => ["a25fcd5\n", 'a25fcd5'];
+
+        yield 'a variable that is not there' => [false, null];
+
+        yield 'a variable that is empty' => [' ', null];
+
+        yield 'nothing' => [null, null];
     }
 
     private function load(string $calls): Policy

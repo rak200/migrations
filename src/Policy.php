@@ -50,6 +50,15 @@ final class Policy
      */
     public private(set) array $searchPath = [];
 
+    /** The name of the {@see History}. */
+    public private(set) string $history = 'migrations';
+
+    /** Whether the {@see History} is in a database of its own, on MariaDB. */
+    public private(set) bool $historyOwnDatabase = false;
+
+    /** The version of the project's code, for the {@see History}, or null when the project does not say it. */
+    public private(set) ?string $codeVersion = null;
+
     /** @var list<string> */
     private array $patterns = [];
 
@@ -143,6 +152,41 @@ final class Policy
     public function searchPath(string $schema, string ...$others): self
     {
         $this->searchPath = [...$this->searchPath, $schema, ...Arr::values($others)];
+
+        return $this;
+    }
+
+    /**
+     * Says where the {@see History} is: the table `migrations_history` on MariaDB, and `history` in the
+     * schema `migrations` on PostgreSQL, unless this changes it.
+     *
+     * @param string $name        what goes in the place of `migrations`, for two projects in one database
+     * @param bool   $ownDatabase on MariaDB, whether the table is in a database of its own, named after
+     *                            the application's: `app_migrations` for `app`
+     *
+     * @throws InvalidPolicyException for a name that is not lower-case letters, digits and `_`
+     */
+    public function history(string $name = 'migrations', bool $ownDatabase = false): self
+    {
+        // PostgreSQL would cut a longer one with no error, and the runner would then look for another table.
+        if (!Regex::matches('/^[a-z][a-z0-9_]{0,55}$/D', $name)) {
+            throw new InvalidPolicyException("The name of the history has lower-case letters, digits and _, starts with a letter, and has up to 56 of them; '{$name}' does not.");
+        }
+
+        $this->history = $name;
+        $this->historyOwnDatabase = $ownDatabase;
+
+        return $this;
+    }
+
+    /**
+     * Says which version of the project's code runs, such as its commit, for the {@see History}. It can
+     * come as `getenv()` gives it: false, or an empty string, is the same as nothing.
+     */
+    public function codeVersion(false|string|null $version): self
+    {
+        $version = Str::trim((string) $version);
+        $this->codeVersion = $version === '' ? null : $version;
 
         return $this;
     }

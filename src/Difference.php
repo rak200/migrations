@@ -96,7 +96,7 @@ final readonly class Difference implements Stringable
             }
 
             foreach ($statements as $statement) {
-                $text .= "\n{$statement->toDebugSql()};";
+                $text .= "\n" . Printable::text($statement->toDebugSql()) . ';';
             }
         }
 

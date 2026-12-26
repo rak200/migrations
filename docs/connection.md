@@ -34,6 +34,7 @@ $database->pdo;    // the same connection, ready for the migrations
 It refuses:
 
 - a database that [is not the one named](#the-right-database), or that has no name given, with a `ConnectionException`;
+- a connection that chose no database, which MariaDB allows, with a `ConnectionException`. Its DSN takes one, as in `dbname=app`;
 - a connection with a transaction open, with a `ConnectionException`. On MariaDB the first change to a table would commit what the project left in it;
 - a server that is not a MariaDB from 12.3 or a PostgreSQL from 18, or an engine that is not in the `targets()` of the policy, with an `UnsupportedTargetException`.
 
@@ -73,6 +74,7 @@ And some names change: a container gets another hostname each time it is created
 | --- | --- | --- |
 | both | PDO throws on an error | none goes unseen |
 | both | native prepares | `prepare()` refuses a string with two statements. `exec()` would run both, so nothing goes through it |
+| both | PDO gives a row as the server does, with the names of its columns, `NULL` and numbers unchanged | what the [history](history.md) holds is read in one way |
 | both | UTF-8 | text arrives as it was written |
 | MariaDB | `autocommit` on | what runs outside a transaction is kept |
 | MariaDB | `sql_mode`, with `STRICT_ALL_TABLES`, `ERROR_FOR_DIVISION_BY_ZERO`, `NO_AUTO_CREATE_USER` and `NO_ENGINE_SUBSTITUTION` alone | a value that does not fit is refused, and a string or a quote is read in one way |

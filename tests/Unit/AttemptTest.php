@@ -1,0 +1,46 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations\Tests\Unit;
+
+use DateTimeImmutable;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Attempt;
+use Rak200\Migrations\Direction;
+use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\State;
+use Rak200\Migrations\Target;
+use Rak200\Migrations\Version;
+use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
+
+/**
+ * @internal
+ */
+#[CoversClass(Attempt::class)]
+final class AttemptTest extends TestCase
+{
+    #[DataProvider('ends')]
+    public function testAMigrationIsAppliedWhenAllOfItRanAndItWasNotUndone(Direction $direction, State $state, bool $applied): void
+    {
+        $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
+
+        $this->assertSame($applied, new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, null, 2, 2, null, new DateTimeImmutable(), null)->isApplied());
+    }
+
+    /** @return iterable<string, array{Direction, State, bool}> */
+    public static function ends(): iterable
+    {
+        yield 'applied' => [Direction::Up, State::Done, true];
+
+        yield 'not applied' => [Direction::Up, State::Failed, false];
+
+        yield 'being applied' => [Direction::Up, State::Running, false];
+
+        yield 'undone' => [Direction::Down, State::Done, false];
+
+        yield 'not undone' => [Direction::Down, State::Failed, false];
+    }
+}

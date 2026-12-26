@@ -39,8 +39,8 @@ final readonly class Database
      * Asks the server which database it is, and only then sets the connection. It writes nothing.
      *
      * @throws ConnectionException        for another database than the project named, or none named,
-     *                                    unless {@see Rule::RightDatabase} is off, and for a
-     *                                    transaction that is open
+     *                                    unless {@see Rule::RightDatabase} is off, for a connection
+     *                                    that chose no database, and for a transaction that is open
      * @throws UnsupportedTargetException for a server that migrations do not run on, or that the
      *                                    policy does not have
      */
@@ -50,6 +50,10 @@ final readonly class Database
         $this->target = self::target($this->pdo, $policy);
         $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $this->pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
+        // A row then arrives as the server gives it, with NULL and numbers in it, whatever the project prefers.
+        $this->pdo->setAttribute(PDO::ATTR_CASE, PDO::CASE_NATURAL);
+        $this->pdo->setAttribute(PDO::ATTR_ORACLE_NULLS, PDO::NULL_NATURAL);
+        $this->pdo->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, false);
 
         // The first change to a table would commit it on MariaDB, and nothing would on PostgreSQL.
         if ($this->pdo->inTransaction()) {
@@ -58,9 +62,14 @@ final readonly class Database
 
         $off = $policy->off($connection->environment);
         $this->name = $this->ask(match ($this->target->engine) {
-            Engine::MariaDB => "SELECT CONCAT_WS('/', @@hostname, DATABASE())",
+            Engine::MariaDB => "SELECT CONCAT(@@hostname, '/', DATABASE())",
             Engine::PostgreSQL => "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()",
         });
+
+        // MariaDB takes a connection to no database, and there the history would have no place.
+        if ($this->name === '') {
+            throw new ConnectionException('The connection chose no database. Its DSN takes one, as in dbname=app.');
+        }
 
         if (!Arr::contains($off, Rule::RightDatabase) && !Arr::contains($connection->databases, $this->name)) {
             throw new ConnectionException(
@@ -74,6 +83,19 @@ final readonly class Database
             Engine::MariaDB => $this->setMariaDb(!Arr::contains($off, Rule::StrictMode)),
             Engine::PostgreSQL => $this->setPostgreSql($policy->searchPath),
         };
+    }
+
+    /**
+     * Runs one statement of the runner's own, with a value for each `?` in it.
+     *
+     * @internal
+     */
+    public function run(string $sql, int|string|null ...$values): PDOStatement
+    {
+        $statement = $this->pdo->prepare($sql);
+        $statement->execute(Arr::values($values));
+
+        return $statement;
     }
 
     private function setMariaDb(bool $strict): void
@@ -104,14 +126,6 @@ final readonly class Database
     private function ask(string $sql): string
     {
         return (string) $this->run($sql)->fetchColumn();
-    }
-
-    private function run(string $sql, ?string ...$values): PDOStatement
-    {
-        $statement = $this->pdo->prepare($sql);
-        $statement->execute(Arr::values($values));
-
-        return $statement;
     }
 
     /** The server the connection is to, with its names read as the policy says. */
