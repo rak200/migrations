@@ -107,4 +107,4 @@ Each of these is a `HistoryException`, and nothing runs:
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which finds and makes the table, and `Printable`, which writes those codes. So is `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`) and whether the database has no other (`isAlone()`), and `Printable`, whose `text()` writes those codes. So is `run()`, of a [`Database`](connection.md#database).
