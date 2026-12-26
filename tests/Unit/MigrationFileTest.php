@@ -89,25 +89,13 @@ final class MigrationFileTest extends TestCase
         $this->assertNotSame($file->load(), $file->load());
     }
 
-    #[DataProvider('contents')]
-    public function testItRefusesAFileThatReturnsSomethingElse(string $content, string $returned): void
+    public function testItRefusesAFileThatReturnsSomethingElse(): void
     {
-        $path = $this->folder->write('20261216143000_a.php', $content);
+        $path = $this->folder->write('20261216143000_a.php', '<?php');
 
-        $this->expectException(InvalidMigrationException::class);
-        $this->expectExceptionMessage("{$path} has to return a Rak200\\Migrations\\Migration, and returned {$returned}.");
+        $this->expectExceptionObject(new InvalidMigrationException("{$path} has to return a Rak200\\Migrations\\Migration, and returned int."));
 
         new MigrationFile($path)->load();
-    }
-
-    /** @return iterable<string, array{string, string}> */
-    public static function contents(): iterable
-    {
-        yield 'nothing, which gives 1' => ['<?php', 'int'];
-
-        yield 'another object' => ['<?php return new stdClass();', 'stdClass'];
-
-        yield 'a name' => ['<?php return Rak200\Migrations\Migration::class;', 'string'];
     }
 
     public function testItNamesTheFileThatCannotBeIncluded(): void
@@ -119,7 +107,7 @@ final class MigrationFileTest extends TestCase
             $this->fail('It was loaded.');
         } catch (InvalidMigrationException $error) {
             $this->assertInstanceOf(ParseError::class, $error->getPrevious());
-            $this->assertSame("{$path}: {$error->getPrevious()->getMessage()}, in {$path} on line 3", $error->getMessage());
+            $this->assertSame("{$path}, line 3: {$error->getPrevious()->getMessage()}", $error->getMessage());
         }
     }
 
@@ -137,17 +125,5 @@ final class MigrationFileTest extends TestCase
         yield 'Unix' => ["<?php\nreturn 1;\n", "<?php\nreturn 1;\n"];
 
         yield 'Windows' => ["<?php\r\nreturn 1;\r\n", "<?php\nreturn 1;\n"];
-    }
-
-    public function testTheFileSeesNoVariableButItsPath(): void
-    {
-        $path = $this->folder->write(
-            '20261216143000_a.php',
-            '<?php return isset($this) || array_keys(get_defined_vars()) !== ["path"] ? false : new ArrayObject();'
-        );
-
-        $this->expectExceptionMessage('and returned ArrayObject.');
-
-        new MigrationFile($path)->load();
     }
 }

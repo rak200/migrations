@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Plan;
 use Rak200\Migrations\PlannedMigration;
+use Rak200\Migrations\Rule;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
@@ -39,7 +40,7 @@ final class PlanTest extends TestCase
         $second = $this->folder->migration("yield new RawSql(pgsql: 'SELECT 2');", '20260101000000_a.php');
         $target = new Target(new PostgresDialect('18'));
 
-        $plan = new Plan($target, $first, $second);
+        $plan = new Plan($target, [$first, $second]);
 
         $this->assertSame($target, $plan->target);
         $this->assertSame([$first, $second], array_map(static fn (PlannedMigration $migration): object => $migration->file, $plan->migrations));
@@ -54,7 +55,7 @@ final class PlanTest extends TestCase
         $this->expectException(InvalidMigrationException::class);
         $this->expectExceptionMessage("{$bad->path}, step 2: The raw SQL has nothing for PostgreSQL.");
 
-        new Plan(new Target(new PostgresDialect('18')), $good, $bad);
+        new Plan(new Target(new PostgresDialect('18')), [$good, $bad]);
     }
 
     public function testOneStepThatDropsStopsItToo(): void
@@ -64,11 +65,21 @@ final class PlanTest extends TestCase
         $this->expectException(InvalidMigrationException::class);
         $this->expectExceptionMessage("{$bad->path}, step 1: It drops a column");
 
-        new Plan(new Target(new PostgresDialect('18')), $bad);
+        new Plan(new Target(new PostgresDialect('18')), [$bad], [Rule::RightDatabase]);
+    }
+
+    public function testItTakesADropWhereThatRuleIsOff(): void
+    {
+        $file = $this->folder->migration("yield Table::alter('users')->dropColumn('name');");
+
+        $plan = new Plan(new Target(new PostgresDialect('18')), [$file], [Rule::NoDrop]);
+
+        $this->assertSame([Rule::NoDrop], $plan->off);
+        $this->assertSame('ALTER TABLE "users" DROP COLUMN "name"', $plan->migrations[0]->steps[0]->statements[0]->sql);
     }
 
     public function testWithNothingPendingItIsEmpty(): void
     {
-        $this->assertSame([], new Plan(new Target(new PostgresDialect('18')))->migrations);
+        $this->assertSame([], new Plan(new Target(new PostgresDialect('18')), [])->migrations);
     }
 }

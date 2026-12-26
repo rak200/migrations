@@ -70,7 +70,7 @@ As text, versions sort in the order of their times.
 
 ## `Folders`
 
-`Folders` finds the migrations of a project. It takes the folder to start from, and one or more folders in it:
+`Folders` finds the migrations of a project, which says where they are in its [policy file](policy.md). It takes the folder to start from, and one or more folders in it:
 
 ```php
 use Rak200\Migrations\Folders;

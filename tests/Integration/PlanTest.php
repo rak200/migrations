@@ -38,7 +38,7 @@ final class PlanTest extends DatabaseTestCase
     {
         $pdo = $this->connect($engine);
         $target = new Target(Dialect::fromPdo($pdo));
-        $migration = new Plan($target, ...new Folders(__DIR__ . '/../Fixtures', 'migrations')->migrations())->migrations[0];
+        $migration = new Plan($target, new Folders(__DIR__ . '/../Fixtures', 'migrations')->migrations())->migrations[0];
         $statements = $recorded
             ? RecordedMigration::fromPlan($migration)->statements()
             : array_merge(...array_map(static fn (PlannedStep $step): array => $step->statements, $migration->steps));

@@ -11,9 +11,6 @@ use Rak200\Utils\Hash;
 use Rak200\Utils\Path;
 use Rak200\Utils\Regex;
 use Rak200\Utils\Str;
-use Throwable;
-
-use function get_debug_type;
 
 /**
  * A migration's file: who it is, read from its name, and the migration it returns.
@@ -65,23 +62,7 @@ final readonly class MigrationFile
      */
     public function load(): Migration
     {
-        try {
-            // In a function of its own, so that the file sees no variable of this one, nor $this.
-            $migration = (static fn (string $path): mixed => require $path)($this->path);
-        } catch (Throwable $error) {
-            throw new InvalidMigrationException(
-                "{$this->path}: {$error->getMessage()}, in {$error->getFile()} on line {$error->getLine()}",
-                previous: $error
-            );
-        }
-
-        if (!$migration instanceof Migration) {
-            throw new InvalidMigrationException(
-                "{$this->path} has to return a " . Migration::class . ', and returned ' . get_debug_type($migration) . '.'
-            );
-        }
-
-        return $migration;
+        return PhpFile::load($this->path, Migration::class, InvalidMigrationException::class);
     }
 
     /**

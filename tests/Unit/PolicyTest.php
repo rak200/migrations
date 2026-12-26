@@ -1,0 +1,213 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations\Tests\Unit;
+
+use Closure;
+use PDO;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Connection;
+use Rak200\Migrations\Exception\InvalidPolicyException;
+use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\Policy;
+use Rak200\Migrations\Rule;
+use Rak200\Migrations\Target;
+use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+
+use function array_map;
+
+/**
+ * @internal
+ */
+#[CoversClass(Policy::class)]
+final class PolicyTest extends TestCase
+{
+    private TemporaryFolder $folder;
+
+    protected function setUp(): void
+    {
+        $this->folder = new TemporaryFolder();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->folder->remove();
+    }
+
+    public function testItReadsTheFileOfAProjectAndConnectsToNothing(): void
+    {
+        $first = $this->folder->write('src/modules/blog/migrations/20261216143000_a.php');
+        $second = $this->folder->write('migrations/20261216143001_b.php');
+
+        $policy = $this->load(<<<'PHP'
+            ->targets(mariadb: '12.3', pgsql: '18.1')
+            ->folders('src/modules/*/migrations', 'migrations')
+            ->connect('default', static fn () => throw new LogicException('It connected.'))
+            PHP);
+
+        $this->assertSame(['mariadb' => '12.3', 'pgsql' => '18.1'], array_map(static fn (Target $target): ?string => $target->dialect->version, $policy->targets));
+        $this->assertSame([$first, $second], self::paths($policy));
+        $this->assertSame([], $policy->off());
+    }
+
+    public function testEachCallAddsToTheOnesBefore(): void
+    {
+        $paths = [$this->folder->write('a/20261216143000_a.php'), $this->folder->write('b/20261216143001_b.php'), $this->folder->write('c/20261216143002_c.php')];
+
+        $policy = $this->load("->targets(pgsql: '18')->targets(mariadb: '12.3')->folders('a')->folders('b', 'c')");
+
+        $this->assertSame(['pgsql', 'mariadb'], array_keys($policy->targets));
+        $this->assertSame($paths, self::paths($policy));
+    }
+
+    public function testItsFoldersStartFromTheCurrentOneWithNoFile(): void
+    {
+        $path = $this->folder->write('20261216143000_a.php');
+
+        $this->assertSame([$path], self::paths(Policy::create()->folders($this->folder->path)));
+    }
+
+    public function testItSaysHowMariaDbReadsASchema(): void
+    {
+        $schemas = static function (Policy $policy): ?SchemaNames {
+            $dialect = $policy->targets['mariadb']->dialect;
+
+            return $dialect instanceof MariaDbDialect ? $dialect->schemas : null;
+        };
+
+        $this->assertSame(SchemaNames::Prefix, $schemas(Policy::create()->targets(mariadb: '12.3')));
+        $this->assertSame(SchemaNames::Database, $schemas(Policy::create()->targets(mariadb: '12.3', schemas: SchemaNames::Database)));
+    }
+
+    #[DataProvider('refused')]
+    public function testItRefusesWhatAFileCannotHave(string $calls, string $message): void
+    {
+        $path = $this->folder->write('migrations.php', "<?php\n\nreturn Rak200\\Migrations\\Policy::create()\n{$calls};");
+
+        try {
+            Policy::load($path);
+            $this->fail('It was read.');
+        } catch (InvalidPolicyException $error) {
+            $this->assertSame($path . $message, $error->getMessage());
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function refused(): iterable
+    {
+        yield 'no server' => ["->folders('a')", " says no server. targets() takes the oldest of each engine, such as mariadb: '12.3'."];
+
+        yield 'no version of a server' => ["->targets()->folders('a')", " says no server. targets() takes the oldest of each engine, such as mariadb: '12.3'."];
+
+        yield 'no folder' => ["->targets(pgsql: '18')", " says no folder of migrations. folders() takes one or more, such as 'migrations'."];
+
+        yield 'a server too old' => ["->folders('a')\n->targets(mariadb: '11.8')", ', line 5: Migrations run on MariaDB from 12.3, and this dialect is for 11.8.'];
+
+        yield 'an engine there is not' => ["->folders('a')\n->targets(mysql: '8.4')", ', line 5: Unknown named parameter $mysql'];
+
+        yield 'a folder with two modules' => ["\n\n->folders('a', '*/b/*')", ", line 6: A pattern of folders takes one *, which names the module; '*/b/*' has more."];
+
+        yield 'two connections of one name' => [
+            "->connect('default', static fn () => null)\n->connect('default', static fn () => null)",
+            ", line 5: There are two connections named 'default'.",
+        ];
+    }
+
+    public function testARuleIsOffWhereTheProjectSays(): void
+    {
+        $this->assertSame([], Policy::create()->off('ci'));
+
+        $everywhere = Policy::create()->turnOff(Rule::RightDatabase, Rule::NoDrop);
+
+        $this->assertSame([Rule::NoDrop, Rule::RightDatabase], $everywhere->off());
+        $this->assertSame([Rule::NoDrop, Rule::RightDatabase], $everywhere->off('ci'));
+
+        $some = Policy::create()->turnOffIn('ci', Rule::RightDatabase, Rule::NoDrop)->turnOffIn('test', Rule::NoDrop);
+
+        $this->assertSame([Rule::NoDrop, Rule::RightDatabase], $some->off('ci'));
+        $this->assertSame([Rule::NoDrop], $some->off('test'));
+        $this->assertSame([], $some->off('production'));
+        $this->assertSame([], $some->off());
+        $this->assertSame([Rule::RightDatabase], $some->turnOff(Rule::RightDatabase)->off('production'));
+    }
+
+    public function testItConnectsByName(): void
+    {
+        $default = new Connection(self::createStub(PDO::class), 'production', 'db1/app');
+        $test = new Connection(self::createStub(PDO::class), 'test', 'db1/app_test');
+        $policy = Policy::create()->connect('default', static fn (): Connection => $default)->connect('test', static fn (): Connection => $test);
+
+        $this->assertSame($default, $policy->connection());
+        $this->assertSame($test, $policy->connection('test'));
+    }
+
+    /** @param Closure(): Policy $policy */
+    #[DataProvider('connections')]
+    public function testItRefusesAConnectionThatIsNotWhole(Closure $policy, string $name, string $message): void
+    {
+        $this->expectExceptionObject(new InvalidPolicyException($message));
+
+        $policy()->connection($name);
+    }
+
+    /** @return iterable<string, array{Closure(): Policy, string, string}> */
+    public static function connections(): iterable
+    {
+        $unnamed = static fn (): Connection => new Connection(self::createStub(PDO::class), 'production');
+
+        yield 'none' => [static fn (): Policy => Policy::create(), 'default', "The policy has no connection named 'default'. connect() adds one."];
+
+        yield 'another name' => [
+            static fn (): Policy => Policy::create()->connect('default', $unnamed)->connect('test', $unnamed),
+            'tset',
+            "The policy has no connection named 'tset'. It has: default, test.",
+        ];
+
+        yield 'a database with no name' => [
+            static fn (): Policy => Policy::create()->connect('default', $unnamed),
+            'default',
+            "The connection 'default' has to say the name of its database, and does not.",
+        ];
+
+        yield 'a database with no name, with the rule off elsewhere' => [
+            static fn (): Policy => Policy::create()->connect('default', $unnamed)->turnOffIn('ci', Rule::RightDatabase)->turnOff(Rule::NoDrop),
+            'default',
+            "The connection 'default' has to say the name of its database, and does not.",
+        ];
+    }
+
+    public function testItRefusesAFunctionThatGivesAnythingElse(): void
+    {
+        $policy = $this->load("->targets(pgsql: '18')->folders('a')->connect('default', static fn () => new ArrayObject())");
+
+        $this->expectExceptionObject(new InvalidPolicyException("The connection 'default' has to be a Rak200\\Migrations\\Connection, and is ArrayObject."));
+
+        $policy->connection();
+    }
+
+    public function testADatabaseNeedsNoNameWhereItsRuleIsOff(): void
+    {
+        $connection = new Connection(self::createStub(PDO::class), 'ci');
+
+        $this->assertSame(
+            $connection,
+            Policy::create()->connect('default', static fn (): Connection => $connection)->turnOffIn('ci', Rule::RightDatabase)->connection()
+        );
+    }
+
+    private function load(string $calls): Policy
+    {
+        return Policy::load($this->folder->write('migrations.php', "<?php\n\nreturn Rak200\\Migrations\\Policy::create()\n{$calls};"));
+    }
+
+    /** @return list<string> */
+    private static function paths(Policy $policy): array
+    {
+        return array_map(static fn (MigrationFile $file): string => $file->path, $policy->folders->migrations());
+    }
+}
