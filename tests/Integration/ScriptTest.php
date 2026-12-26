@@ -22,8 +22,10 @@ use function rtrim;
 use function str_replace;
 use function stream_context_create;
 use function stream_get_contents;
+use function stream_select;
 use function stream_socket_get_name;
 use function stream_socket_server;
+use function substr_count;
 use function usleep;
 
 /**
@@ -109,6 +111,32 @@ final class ScriptTest extends TestCase
 
         $this->assertSame([0, "-- {$path}\nSELECT 1;\n\n"], [$code, $out]);
         $this->assertStringContainsString('This is old.', $err);
+    }
+
+    public function testWhatAFilePrintsStaysOutOfTheSql(): void
+    {
+        $path = $this->folder->migration("echo 'Left here.'; yield new RawSql(pgsql: 'SELECT 1');", 'migrations/20260101000000_a.php')->path;
+
+        $this->assertSame([0, "-- {$path}\nSELECT 1;\n\n", 'Left here.'], $this->execute('sql'));
+    }
+
+    public function testTheSqlIsWholeWhereTheOutputDoesNotBlock(): void
+    {
+        $this->folder->migration('yield new RawSql(pgsql: array_fill(0, 5000, "SELECT 1 AS " . str_repeat("a", 200)));', 'migrations/20260101000000_a.php');
+
+        // A program that leaves its own output like that, and hands it over.
+        $parent = 'stream_set_blocking(STDOUT, false); exit(proc_close(proc_open([PHP_BINARY, $argv[1], "sql"], [1 => STDOUT], $pipes)));';
+        $process = proc_open([PHP_BINARY, '-r', $parent, self::script()], [1 => ['pipe', 'w']], $pipes, $this->folder->path);
+        $this->assertIsResource($process);
+
+        // Read only after the pipe is full.
+        $read = [$pipes[1]];
+        $none = null;
+        stream_select($read, $none, $none, 10);
+        usleep(100_000);
+
+        $this->assertSame(5000, substr_count((string) stream_get_contents($pipes[1]), ";\n"));
+        $this->assertSame(0, proc_close($process));
     }
 
     public function testAWarningThatACallHidesIsNoFailure(): void

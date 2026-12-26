@@ -159,6 +159,17 @@ final class ConsoleTest extends TestCase
             TEXT], $this->type('sql'));
     }
 
+    public function testSqlPrintsNothingWhenAValueHasNoWrittenForm(): void
+    {
+        $this->policy("->targets(pgsql: '18')->folders('migrations')");
+        $this->folder->migration("yield new RawSql(pgsql: 'SELECT 1'); yield Rak200\\SqlBuilder\\Dml\\Insert::create()->into('a')->values(INF);", 'migrations/20260101000000_a.php');
+
+        [$code, $out, $err] = $this->type('sql');
+
+        $this->assertSame([ExitCode::Failed, ''], [$code, $out]);
+        $this->assertStringStartsWith('Cannot quote INF: a float literal must be finite.', $err);
+    }
+
     public function testARuleThatIsOffLetsADropThrough(): void
     {
         $this->folder->migration("yield new RawSql(pgsql: 'DROP TABLE a');", 'migrations/20260101000000_a.php');
@@ -220,6 +231,13 @@ final class ConsoleTest extends TestCase
               bin/migrations lint --config=config/a=b.php
 
             TEXT], $this->type('make', 'a', '--module=b', '--config=config/a=b.php'));
+    }
+
+    public function testAPathWithASpaceIsQuotedInTheNextCommand(): void
+    {
+        $this->folder->write('my app/migrations.php', '<?php return 1;');
+
+        $this->assertStringEndsWith("\n\n  bin/migrations lint '--config=my app/migrations.php'\n", $this->type('lint', '--config=my app/migrations.php')[2]);
     }
 
     #[DataProvider('files')]

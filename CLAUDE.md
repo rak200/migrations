@@ -12,14 +12,13 @@ Guidance for Claude Code when working in this repository.
 ## What this repository is
 
 **rak200/migrations** is a PHP 8.4+ library that applies versioned changes to a database, written
-with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far its
-command writes and checks migrations, and none runs them. What each class does is in
-[docs/](docs/README.md).
+with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far its command writes and
+checks migrations, and nothing runs them yet. What each class does is in [docs/](docs/README.md).
 
 ## Architecture
 
 ```
-bin/migrations     # what a process needs around Console: the autoloader, $argv, the outputs, the exit code
+bin/migrations     # what a process needs around Console: the autoloader, the arguments, the outputs, the exit code
 src/               # Migration, Version, and Folders, which finds each MigrationFile;
 │                  # Plan, which renders them for a Target, with RawSql beside the builders, and
 │                  # refuses what drops, renames or truncates (DropGuard); RecordedMigration, what is

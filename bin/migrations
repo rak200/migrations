@@ -30,9 +30,19 @@ foreach ([$_composer_autoload_path ?? '', __DIR__ . '/../../../autoload.php', __
     }
 }
 
-// What PHP itself says goes with the errors, and never into SQL that is being saved to a file.
+// What PHP itself says goes with the errors, and so does what a file of the project prints, such as a
+// var_dump() left in a migration. Neither belongs in SQL that is being saved to a file.
 error_reporting(E_ALL);
 ini_set('display_errors', 'stderr');
+ob_start(static function (string $text): string {
+    fwrite(STDERR, $text);
+
+    return '';
+}, 1);
+
+// Where the program that starts this one leaves the output not to block, what does not fit in it at once
+// would be lost with no error.
+stream_set_blocking(STDOUT, true);
 
 // A warning is a mistake too, such as a variable that does not exist, which leaves a hole in the SQL.
 // What is deprecated still works, and an old migration has to go on giving the same SQL.

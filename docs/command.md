@@ -33,7 +33,9 @@ vendor/bin/migrations sql --target=pgsql
 
 The SQL is for reading, with the values written in it. A run sends the values apart from it.
 
-When one of the migrations cannot run on that server, nothing is printed but the reason, and the command exits 1.
+It can be saved to a file with `>`. What PHP says, and what a file of the project prints, goes with the errors.
+
+When one of the migrations cannot run on that server, no SQL is printed. The command says why, and exits 1.
 
 ## `lint`
 

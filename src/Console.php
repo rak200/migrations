@@ -11,8 +11,11 @@ use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
+use Rak200\Utils\Regex;
 use Rak200\Utils\Str;
 use Throwable;
+
+use function escapeshellarg;
 
 /**
  * The command that a project runs in a terminal, with a verb such as `lint`.
@@ -74,7 +77,7 @@ final readonly class Console
             return ExitCode::Usage;
         } catch (InvalidMigrationException|InvalidPolicyException $error) {
             $config = Arr::filter($options, static fn (string $option): bool => Str::startsWith($option, '--config='));
-            $next = Str::join([$program, 'lint', ...$config], ' ');
+            $next = Str::join(Arr::map([$program, 'lint', ...$config], self::quote(...)), ' ');
             ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, this checks every migration:\n\n  {$next}\n");
 
             return ExitCode::Failed;
@@ -126,18 +129,22 @@ final readonly class Console
         }
 
         $plan = new Plan($policy->targets[$target], $policy->folders->migrations(), $policy->off());
+        $sql = '';
 
         foreach ($plan->migrations as $migration) {
-            ($this->out)("-- {$migration->file->path}\n");
+            $sql .= "-- {$migration->file->path}\n";
 
             foreach ($migration->steps as $step) {
                 foreach ($step->statements as $statement) {
-                    ($this->out)("{$statement->toDebugSql()};\n");
+                    $sql .= "{$statement->toDebugSql()};\n";
                 }
             }
 
-            ($this->out)("\n");
+            $sql .= "\n";
         }
+
+        // Only now, since a value with no written form, such as INF, ends it halfway.
+        ($this->out)($sql);
 
         return ExitCode::Done;
     }
@@ -216,6 +223,12 @@ final readonly class Console
         }
 
         return $options;
+    }
+
+    /** A word of a command as it has to be typed, such as a path with a space. */
+    private static function quote(string $word): string
+    {
+        return Regex::matches('~^[\w./=-]+\z~', $word) ? $word : escapeshellarg($word);
     }
 
     /** @param key-of<self::VERBS> $verb */
