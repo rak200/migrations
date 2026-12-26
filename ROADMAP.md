@@ -4,7 +4,6 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 ## 0.1.0 — the core
 
-- #11 — prepare the connection, and refuse a database that is not the one expected
 - #12 — a history of what ran, in the database it describes
 - #13 — one run at a time, with waits an operator can see and stop
 - #14 — `migrate` and `status`
@@ -29,3 +28,4 @@ Each gets its issues when the release before it is out:
 ## Later
 
 - #19 — repeatable migrations, for views, triggers and functions
+- #33 — what the rule against drops says of an enumerated type

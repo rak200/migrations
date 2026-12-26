@@ -18,4 +18,7 @@ enum Rule
 
     /** The database is the one that the {@see Connection} names, which then has to name one. */
     case RightDatabase;
+
+    /** On MariaDB, `sql_mode` is strict: a value that does not fit is refused, and not cut. */
+    case StrictMode;
 }

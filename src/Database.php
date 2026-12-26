@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+use InvalidArgumentException;
+use PDO;
+use PDOStatement;
+use Rak200\Migrations\Exception\ConnectionException;
+use Rak200\Migrations\Exception\UnsupportedTargetException;
+use Rak200\SqlBuilder\Dialect\Dialect;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+use Rak200\Utils\Arr;
+use Rak200\Utils\Str;
+
+use function var_export;
+
+/**
+ * The database that migrations run on: the one the project named, on a connection with what their
+ * statements take for granted.
+ *
+ * A statement runs through `prepare()`, which refuses two at once. `exec()` would run them both.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+final readonly class Database
+{
+    /** The connection, with its settings made. */
+    public PDO $pdo;
+
+    /** The server, for the {@see Plan} of a run. */
+    public Target $target;
+
+    /** What the server calls the database, such as `db-1/app`. */
+    public string $name;
+
+    /**
+     * Asks the server which database it is, and only then sets the connection. It writes nothing.
+     *
+     * @throws ConnectionException        for another database than the project named, or none named,
+     *                                    unless {@see Rule::RightDatabase} is off, and for a
+     *                                    transaction that is open
+     * @throws UnsupportedTargetException for a server that migrations do not run on, or that the
+     *                                    policy does not have
+     */
+    public function __construct(Connection $connection, Policy $policy)
+    {
+        $this->pdo = $connection->pdo;
+        $this->target = self::target($this->pdo, $policy);
+        $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $this->pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
+
+        // The first change to a table would commit it on MariaDB, and nothing would on PostgreSQL.
+        if ($this->pdo->inTransaction()) {
+            throw new ConnectionException('The connection has a transaction open, and a migration opens and commits its own.');
+        }
+
+        $off = $policy->off($connection->environment);
+        $this->name = (string) $this->run(match ($this->target->engine) {
+            Engine::MariaDB => "SELECT CONCAT_WS('/', @@hostname, DATABASE())",
+            Engine::PostgreSQL => "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()",
+        })->fetchColumn();
+
+        if (!Arr::contains($off, Rule::RightDatabase) && !Arr::contains($connection->databases, $this->name)) {
+            throw new ConnectionException(
+                $connection->databases === []
+                    ? "The connection does not say which database it is for, so nothing ran. If this is the right one, name it in the Connection:\n\n  database: " . var_export($this->name, true) . ','
+                    : "This is the database {$this->name}, and the connection is for " . Str::join($connection->databases, ' or ') . '. Nothing ran on it.'
+            );
+        }
+
+        match ($this->target->engine) {
+            Engine::MariaDB => $this->setMariaDb(!Arr::contains($off, Rule::StrictMode)),
+            Engine::PostgreSQL => $this->setPostgreSql($policy->searchPath),
+        };
+    }
+
+    private function setMariaDb(bool $strict): void
+    {
+        // All of sql_mode, since other parts of it change how a statement is read. It is MariaDB's own but
+        // for STRICT_TRANS_TABLES, which on a table with no transactions looks at the first row alone.
+        $mode = ($strict ? 'STRICT_ALL_TABLES,' : '') . 'ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';
+
+        $this->run("SET NAMES utf8mb4, autocommit = 1, sql_mode = '{$mode}'");
+    }
+
+    /** @param list<string> $path */
+    private function setPostgreSql(array $path): void
+    {
+        $this->run(
+            "SELECT set_config('client_encoding', 'UTF8', false), set_config('standard_conforming_strings', 'on', false), "
+            . "set_config('search_path', COALESCE(?, current_setting('search_path')), false)",
+            $path === [] ? null : Str::join(Arr::map($path, $this->target->dialect->quoteSingleIdentifier(...)), ', ')
+        );
+    }
+
+    private function run(string $sql, ?string ...$values): PDOStatement
+    {
+        $statement = $this->pdo->prepare($sql);
+        $statement->execute(Arr::values($values));
+
+        return $statement;
+    }
+
+    /** The server the connection is to, with its names read as the policy says. */
+    private static function target(PDO $pdo, Policy $policy): Target
+    {
+        try {
+            $server = new Target(Dialect::fromPdo($pdo));
+        } catch (InvalidArgumentException|UnsupportedTargetException $error) {
+            throw new UnsupportedTargetException(Target::SERVERS . ', and this server is neither.', previous: $error);
+        }
+
+        $ours = $policy->targets[$server->engine->value]
+            ?? throw new UnsupportedTargetException("The connection is to {$server->engine->name}, and the policy has no version of it. targets() takes one.");
+
+        return $ours->dialect instanceof MariaDbDialect
+            ? new Target(new MariaDbDialect($server->dialect->version, $ours->dialect->schemas))
+            : $server;
+    }
+}

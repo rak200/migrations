@@ -1,0 +1,203 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations\Tests\Unit;
+
+use PDO;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Connection;
+use Rak200\Migrations\Database;
+use Rak200\Migrations\Engine;
+use Rak200\Migrations\Exception\ConnectionException;
+use Rak200\Migrations\Exception\UnsupportedTargetException;
+use Rak200\Migrations\Policy;
+use Rak200\Migrations\Rule;
+use Rak200\Migrations\Tests\Fixtures\FakePdo;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+
+/**
+ * What it asks and sets. That the servers then do what it is for is for the database group to prove.
+ *
+ * @internal
+ */
+#[CoversClass(Database::class)]
+final class DatabaseTest extends TestCase
+{
+    private const string MARIADB_NAME = "SELECT CONCAT_WS('/', @@hostname, DATABASE())";
+
+    private const string MARIADB_SET = "SET NAMES utf8mb4, autocommit = 1, sql_mode = 'STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'";
+
+    private const string PGSQL_NAME = "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()";
+
+    private const string PGSQL_SET = "SELECT set_config('client_encoding', 'UTF8', false), set_config('standard_conforming_strings', 'on', false), set_config('search_path', COALESCE(?, current_setting('search_path')), false)";
+
+    public function testItAsksMariaDbForItsNameAndThenSetsTheConnection(): void
+    {
+        $pdo = self::mariaDb();
+        $database = new Database(new Connection($pdo, 'production', 'db-1/app'), self::policy());
+
+        $this->assertSame([$pdo, 'db-1/app'], [$database->pdo, $database->name]);
+        $this->assertSame([Engine::MariaDB, '12.3.4'], [$database->target->engine, $database->target->dialect->version]);
+        $this->assertSame([[self::MARIADB_NAME, []], [self::MARIADB_SET, []]], $pdo->ran);
+        $this->assertSame([PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false], $pdo->attributes);
+    }
+
+    public function testItAsksPostgreSqlForItsNameAndThenSetsTheConnection(): void
+    {
+        $pdo = self::postgreSql();
+        $database = new Database(new Connection($pdo, 'production', '7412/app'), self::policy());
+
+        $this->assertSame([$pdo, '7412/app'], [$database->pdo, $database->name]);
+        $this->assertSame([Engine::PostgreSQL, '18.7'], [$database->target->engine, $database->target->dialect->version]);
+        $this->assertSame([[self::PGSQL_NAME, []], [self::PGSQL_SET, [null]]], $pdo->ran);
+        $this->assertSame([PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false], $pdo->attributes);
+    }
+
+    public function testPostgreSqlLooksWhereThePolicySays(): void
+    {
+        $pdo = self::postgreSql();
+
+        new Database(new Connection($pdo, 'production', '7412/app'), self::policy()->searchPath('my app', 'public'));
+
+        $this->assertSame([self::PGSQL_SET, ['"my app", "public"']], $pdo->ran[1]);
+    }
+
+    public function testMariaDbIsNotStrictWhereTheRuleIsOff(): void
+    {
+        $policy = self::policy()->turnOffIn('old', Rule::StrictMode);
+
+        new Database(new Connection($old = self::mariaDb(), 'old', 'db-1/app'), $policy);
+        new Database(new Connection($other = self::mariaDb(), 'production', 'db-1/app'), $policy);
+
+        $this->assertSame("SET NAMES utf8mb4, autocommit = 1, sql_mode = 'ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'", $old->ran[1][0]);
+        $this->assertSame(self::MARIADB_SET, $other->ran[1][0]);
+    }
+
+    public function testMariaDbReadsASchemaAsThePolicySays(): void
+    {
+        $policy = Policy::create()->targets('12.3', schemas: SchemaNames::Database);
+
+        $dialect = new Database(new Connection(self::mariaDb(), 'production', 'db-1/app'), $policy)->target->dialect;
+
+        $this->assertInstanceOf(MariaDbDialect::class, $dialect);
+        $this->assertSame([SchemaNames::Database, '12.3.4'], [$dialect->schemas, $dialect->version]);
+    }
+
+    public function testTheDatabaseCanHaveMoreThanOneName(): void
+    {
+        $this->assertSame('db-1/app', new Database(new Connection(self::mariaDb(), 'production', ['db-1/test', 'db-1/app']), self::policy())->name);
+    }
+
+    /** @param list<string> $names */
+    #[DataProvider('otherNames')]
+    public function testItRefusesAnotherDatabaseBeforeItSetsAnything(array $names, string $message): void
+    {
+        $pdo = self::mariaDb();
+
+        try {
+            new Database(new Connection($pdo, 'production', $names), self::policy()->turnOffIn('ci', Rule::RightDatabase)->turnOff(Rule::StrictMode));
+            $this->fail('It was taken.');
+        } catch (ConnectionException $error) {
+            $this->assertSame($message, $error->getMessage());
+        }
+
+        $this->assertSame([[self::MARIADB_NAME, []]], $pdo->ran);
+    }
+
+    /** @return iterable<string, array{list<string>, string}> */
+    public static function otherNames(): iterable
+    {
+        yield 'none' => [[], <<<'TEXT'
+            The connection does not say which database it is for, so nothing ran. If this is the right one, name it in the Connection:
+
+              database: 'db-1/app',
+            TEXT];
+
+        yield 'another' => [['db-2/app'], 'This is the database db-1/app, and the connection is for db-2/app. Nothing ran on it.'];
+
+        yield 'two others' => [['db-2/app', 'db-2/test'], 'This is the database db-1/app, and the connection is for db-2/app or db-2/test. Nothing ran on it.'];
+    }
+
+    public function testADatabaseThatGivesNoNameIsNotTheOneNamed(): void
+    {
+        $this->expectException(ConnectionException::class);
+
+        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404'), 'production', 'db-1/app'), self::policy());
+    }
+
+    public function testTheLineToPasteIsCodeThatPhpReads(): void
+    {
+        $this->expectException(ConnectionException::class);
+        $this->expectExceptionMessageMatches("~\n  database: 'db-1/o\\\\'neil',$~D");
+
+        new Database(new Connection(new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', "db-1/o'neil"), 'production'), self::policy());
+    }
+
+    public function testItTakesAnyDatabaseWhereTheRuleIsOff(): void
+    {
+        $policy = self::policy()->turnOffIn('ci', Rule::RightDatabase);
+
+        $this->assertSame('db-1/app', new Database(new Connection(self::mariaDb(), 'ci'), $policy)->name);
+        $this->assertSame('db-1/app', new Database(new Connection(self::mariaDb(), 'ci', 'db-2/app'), $policy)->name);
+    }
+
+    public function testItRefusesATransactionThatIsOpen(): void
+    {
+        $pdo = new FakePdo('pgsql', '18.7', '7412/app', true);
+
+        try {
+            new Database(new Connection($pdo, 'production', '7412/app'), self::policy());
+            $this->fail('It was taken.');
+        } catch (ConnectionException $error) {
+            $this->assertSame('The connection has a transaction open, and a migration opens and commits its own.', $error->getMessage());
+        }
+
+        $this->assertSame([], $pdo->ran);
+    }
+
+    #[DataProvider('otherServers')]
+    public function testItRefusesAServerThatMigrationsDoNotRunOn(string $driver, string $version): void
+    {
+        $this->expectExceptionObject(new UnsupportedTargetException('Migrations run on MariaDB from 12.3 and on PostgreSQL from 18, and this server is neither.'));
+
+        new Database(new Connection(new FakePdo($driver, $version), 'production', 'db-1/app'), self::policy());
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function otherServers(): iterable
+    {
+        yield 'MySQL' => ['mysql', '8.4.3'];
+
+        yield 'a MariaDB too old' => ['mysql', '11.8.9-MariaDB-ubu2404'];
+
+        yield 'a PostgreSQL too old' => ['pgsql', '17.12'];
+
+        yield 'SQLite' => ['sqlite', '3.45.1'];
+    }
+
+    public function testItRefusesAnEngineThatThePolicyDoesNotHave(): void
+    {
+        $this->expectExceptionObject(new UnsupportedTargetException('The connection is to PostgreSQL, and the policy has no version of it. targets() takes one.'));
+
+        new Database(new Connection(self::postgreSql(), 'production', '7412/app'), Policy::create()->targets(mariadb: '12.3'));
+    }
+
+    private static function mariaDb(): FakePdo
+    {
+        return new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', 'db-1/app');
+    }
+
+    private static function postgreSql(): FakePdo
+    {
+        return new FakePdo('pgsql', '18.7', '7412/app');
+    }
+
+    private static function policy(): Policy
+    {
+        return Policy::create()->targets('12.3', '18');
+    }
+}

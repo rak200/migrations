@@ -19,8 +19,25 @@ use function getenv;
  */
 abstract class DatabaseTestCase extends TestCase
 {
-    /** Skips without the engine's DSN. The connection prepares on the server, as a run will. */
+    /**
+     * The connection prepares on the server, as a run will. It waits 5 s for a lock, so that a test
+     * with a transaction left open fails, and does not hang.
+     */
     final protected function connect(Engine $engine): PDO
+    {
+        $pdo = new PDO($this->dsn($engine), (string) getenv('TEST_DATABASE_USER'), (string) getenv('TEST_DATABASE_PASSWORD'), [
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        $pdo->exec(match ($engine) {
+            Engine::MariaDB => 'SET lock_wait_timeout = 5',
+            Engine::PostgreSQL => "SET lock_timeout = '5s'",
+        });
+
+        return $pdo;
+    }
+
+    /** Skips without the engine's DSN. */
+    final protected function dsn(Engine $engine): string
     {
         $variable = match ($engine) {
             Engine::MariaDB => 'TEST_MARIADB_DSN',
@@ -32,8 +49,6 @@ abstract class DatabaseTestCase extends TestCase
             $this->markTestSkipped("{$variable} is not set.");
         }
 
-        return new PDO($dsn, (string) getenv('TEST_DATABASE_USER'), (string) getenv('TEST_DATABASE_PASSWORD'), [
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        return $dsn;
     }
 }

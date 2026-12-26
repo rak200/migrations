@@ -84,6 +84,8 @@ new Target(Dialect::fromPdo($pdo));     // the server at hand
 new Target(new MariaDbDialect('12.3')); // one that is not
 ```
 
+A [`Database`](connection.md#database) has the one of its server.
+
 `$engine` says which `Engine` it is: `Engine::MariaDB` or `Engine::PostgreSQL`. Any other server is refused with an `UnsupportedTargetException`, MySQL and SQLite included, and so is a dialect with no version.
 
 sql-builder refuses a version before MariaDB 12.3 or PostgreSQL 18 as the dialect is made.

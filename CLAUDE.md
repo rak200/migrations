@@ -23,15 +23,16 @@ src/               # Migration, Version, and Folders, which finds each Migration
 │                  # Plan, which renders them for a Target, with RawSql beside the builders, and
 │                  # refuses what drops, renames or truncates (DropGuard); RecordedMigration, what is
 │                  # recorded of one that runs, and its Difference from what the file gives later;
-│                  # Policy, which a project writes in its migrations.php, with each Connection and Rule;
+│                  # Policy, which a project writes in its migrations.php, with each Rule; Connection, what
+│                  # it knows of a database, and Database, which checks that it is the right one and sets it;
 │                  # Console, which reads what was typed and ends in an ExitCode; Lint, what is wrong or
 │                  # risky in every migration
 └── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
-├── Integration/   # what a plan holds and what it refuses, on MariaDB and PostgreSQL (group `database`),
-│                  # and the script in a process of its own
-└── Fixtures/      # a temporary folder, a migration with every kind of step, and the statements
-                   # that DropGuard refuses and lets through
+├── Integration/   # what a plan holds and what it refuses, and what a connection is set for, on MariaDB
+│                  # and PostgreSQL (group `database`), and the script in a process of its own
+└── Fixtures/      # a temporary folder, a connection to no server, a migration with every kind of step,
+                   # and the statements that DropGuard refuses and lets through
 docs/              # one page per unit, indexed by docs/README.md
 ```

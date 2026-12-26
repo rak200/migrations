@@ -22,7 +22,12 @@ final class ConnectionTest extends TestCase
         $pdo = self::createStub(PDO::class);
         $connection = new Connection($pdo, 'production', 'db1/app');
 
-        $this->assertSame([$pdo, 'production', 'db1/app'], [$connection->pdo, $connection->environment, $connection->database]);
+        $this->assertSame([$pdo, 'production', ['db1/app']], [$connection->pdo, $connection->environment, $connection->databases]);
+    }
+
+    public function testADatabaseCanHaveMoreThanOneName(): void
+    {
+        $this->assertSame(['db1/app', 'db1/test'], new Connection(self::createStub(PDO::class), 'ci', ["db1/app\n", '', false, null, ' db1/test'])->databases);
     }
 
     #[DataProvider('nothing')]
@@ -34,10 +39,10 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('nothing')]
-    public function testADatabaseWithNoNameIsNull(false|string|null $database): void
+    public function testADatabaseCanHaveNoName(false|string|null $database): void
     {
-        $this->assertNull(new Connection(self::createStub(PDO::class), 'ci', $database)->database);
-        $this->assertNull(new Connection(self::createStub(PDO::class), 'ci')->database);
+        $this->assertSame([], new Connection(self::createStub(PDO::class), 'ci', $database)->databases);
+        $this->assertSame([], new Connection(self::createStub(PDO::class), 'ci')->databases);
     }
 
     /** @return iterable<string, array{null|false|string}> */
