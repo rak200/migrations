@@ -1,0 +1,92 @@
+# The command
+
+`vendor/bin/migrations` takes a verb. None of these needs a database or a password:
+
+| Verb | What it does |
+| --- | --- |
+| [`make <name>`](#make) | writes a new migration, and prints its path |
+| [`sql`](#sql) | prints the SQL of every migration, for one of the servers |
+| [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
+
+It reads the project's [policy file](policy.md): `migrations.php` in the current folder, or the one that `--config=` names. `--help` shows what each verb takes.
+
+No verb runs a migration yet.
+
+## `make`
+
+```
+vendor/bin/migrations make add_plan_to_users
+```
+
+- `AddPlanToUsers` and `"Add plan to users"` give the same name.
+- In a project with modules, `--module=blog` says which one it is for. The folder of migrations is created when it is not there. The module's own folder has to be, or a name typed wrong would be a new module.
+- The version is the time of now, in UTC. When the newest migration is dated later than that, it is one second after it, so a new migration is always the last to run.
+- Its `up()` throws until the steps are written, so it cannot run before that.
+
+## `sql`
+
+```
+vendor/bin/migrations sql --target=pgsql
+```
+
+`--target=` is `mariadb` or `pgsql`. It can be left out when the project has one server.
+
+The SQL is for reading, with the values written in it. A run sends the values apart from it.
+
+It can be saved to a file with `>`. What PHP says, and what a file of the project prints, goes with the errors.
+
+When one of the migrations cannot run on that server, no SQL is printed. The command says why, and exits 1.
+
+## `lint`
+
+```
+vendor/bin/migrations lint
+```
+
+It finds what [the plan refuses](plan.md#what-it-refuses) in every migration, on every server of the policy file, and exits 1 when there is something. What can run and is risky is a warning, and does not change the exit code:
+
+| Warning | On | Why |
+| --- | --- | --- |
+| more than one statement outside a transaction | MariaDB | each change to a table commits by itself. When a statement fails, the ones before it stay, and the migration is half applied |
+| rows written after a change to a table | PostgreSQL | the table stays locked until the migration ends, so the site waits for the rows too |
+| a new column that takes no `NULL` and has no default, in a table that is there | both | during a deploy the previous version of the code is still running, and does not fill it |
+
+The first two go away with one migration for each change, and one for the rows.
+
+## How it ends
+
+| Exit code | `ExitCode` | Meaning |
+| --- | --- | --- |
+| 0 | `ExitCode::Done` | done, or nothing to do |
+| 1 | `ExitCode::Failed` | failed, or refused |
+| 2 | `ExitCode::Usage` | typed wrong, such as an option that does not exist: nothing ran |
+
+A failure never exits 0. A PHP warning in a file of the project counts as one, such as for a variable that does not exist, and so does a file that calls `exit`. What PHP only deprecates does not.
+
+The script refuses to run from the web.
+
+## From another console
+
+What the verbs do is in classes, for a project that already has a console:
+
+| Class | What it does |
+| --- | --- |
+| [`Folders::create()`](migrations.md#folders) | writes a new migration |
+| [`Plan`](plan.md) | holds the statements that `sql` prints |
+| `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
+| `Console` | runs the whole command, with `run()` |
+
+`Console` takes two functions to write with, one for what a verb gives and one for what went wrong. `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
+
+```php
+use Rak200\Migrations\Console;
+
+$console = new Console(
+    static function (string $text): void { fwrite(STDOUT, $text); },
+    static function (string $text): void { fwrite(STDERR, $text); },
+);
+
+exit($console->run(['bin/app', 'lint'])->value);
+```
+
+The first argument is the name of the program, which the messages repeat in the next command to type. An `InvalidCommandException` is what `Console` uses inside for something typed wrong, and never leaves it.

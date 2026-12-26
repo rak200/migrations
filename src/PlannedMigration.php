@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use Rak200\Migrations\Exception\InvalidMigrationException;
+use Rak200\SqlBuilder\Common\PreparableStatement;
 use Rak200\Utils\Arr;
+use Rak200\Utils\Iter;
 use Throwable;
 
 /**
@@ -21,6 +23,14 @@ final readonly class PlannedMigration
      * @var list<PlannedStep>
      */
     public array $steps;
+
+    /**
+     * Whether it runs in a transaction, so that a failure undoes all of it.
+     *
+     * On MariaDB, only when every step is a builder that reads or writes rows. A change to a table
+     * commits by itself there, and raw SQL can be one.
+     */
+    public bool $inTransaction;
 
     /** The checksum of the file the steps came from. The file can change before they run. */
     public string $fileChecksum;
@@ -53,5 +63,9 @@ final readonly class PlannedMigration
         }
 
         $this->steps = $steps;
+        $this->inTransaction = $target->engine === Engine::PostgreSQL || Iter::every(
+            $steps,
+            static fn (PlannedStep $step): bool => $step->source instanceof PreparableStatement || $step->statements === []
+        );
     }
 }

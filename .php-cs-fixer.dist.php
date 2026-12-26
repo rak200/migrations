@@ -9,4 +9,5 @@ return (require __DIR__ . '/vendor/rak200/coding-standard-php/.php-cs-fixer.dist
     ->setFinder(
         PhpCsFixer\Finder::create()
             ->in([__DIR__ . '/src', __DIR__ . '/tests'])
+            ->append([__DIR__ . '/bin/migrations'])
     );

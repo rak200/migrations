@@ -23,7 +23,7 @@ return new class implements Migration {
 - It has to give the same steps every time it is called, for years: it is rendered again after it ran, to [notice a change](changes.md). So it uses no date of today, no random value, and no class of the application, which can change.
 - It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
 
-The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. It is included again each time the migration is needed, so it holds no class with a name of its own.
+The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. [`make`](command.md#make) writes one. It is included again each time the migration is needed, so it holds no class with a name of its own.
 
 ## `RawSql`
 
@@ -65,6 +65,7 @@ $version->value;   // '20261216143000'
 | `__construct(string $value)` | reads the 14 digits, or refuses them |
 | `$value` | the 14 digits |
 | `__toString()` | the same, for a version used as text |
+| `Version::next(?Version $after = null)` | the version of a migration made now: the time of now, or a second after `$after` when that is later |
 
 As text, versions sort in the order of their times.
 
@@ -94,6 +95,14 @@ foreach ($folders->migrations() as $file) {
 - a file that ends in `.php` has a name that is not a migration's;
 - one module has the same version twice, or two folders given lead to the same file;
 - a folder given does not exist. With a `*`, that is the folder the modules are in.
+
+`create()` writes a new migration, with no steps yet, and gives its `MigrationFile`:
+
+```php
+$file = $folders->create('add_plan_to_users', 'blog');
+```
+
+The second argument is the module, and is left out where the folder has no `*`. A name that cannot be a file's, or a module that does not exist, is refused with an `InvalidArgumentException`. The rest is as in [`make`](command.md#make).
 
 ## `MigrationFile`
 

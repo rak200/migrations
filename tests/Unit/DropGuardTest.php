@@ -149,6 +149,20 @@ final class DropGuardTest extends TestCase
         yield 'PostgreSQL, a schema renamed' => [$target, Schema::alter('shop')->renameTo('store'), 'Create the new one'];
     }
 
+    #[DataProvider('outlines')]
+    public function testItGivesTheWordsOfAStatementWithNoCommentsAndNoQuotedText(Engine $engine, string $sql): void
+    {
+        $this->assertSame('ALTER TABLE shop." ADD note TEXT DEFAULT " ', DropGuard::outline($sql, $engine));
+    }
+
+    /** @return iterable<string, array{Engine, string}> */
+    public static function outlines(): iterable
+    {
+        yield 'MariaDB' => [Engine::MariaDB, "ALTER TABLE shop . `drop`\n  ADD note TEXT /* no DROP */ DEFAULT 'DROP'"];
+
+        yield 'PostgreSQL' => [Engine::PostgreSQL, "ALTER TABLE shop . \"drop\"\n  ADD note TEXT -- no DROP\n DEFAULT $$ DROP $$"];
+    }
+
     public function testItNamesTheFileTheStepAndWhatToWrite(): void
     {
         $folder = new TemporaryFolder();

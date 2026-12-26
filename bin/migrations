@@ -1,0 +1,82 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * The command of rak200/migrations. This file is what a process needs around it: the autoloader, what
+ * was typed, the outputs and the exit code. The rest is in ../src/Console.php.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+
+use Rak200\Migrations\Console;
+
+// Where vendor/ is under a public address, anyone could ask for this file.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    echo "This command runs in a terminal.\n";
+
+    exit(1);
+}
+
+// The autoloader of the project, which Composer's own file in vendor/bin names, or the one three
+// folders up when this file is run in its place. The other is of a clone of this repository.
+foreach ([$_composer_autoload_path ?? '', __DIR__ . '/../../../autoload.php', __DIR__ . '/../vendor/autoload.php'] as $autoload) {
+    if (is_string($autoload) && is_file($autoload)) {
+        require_once $autoload;
+
+        break;
+    }
+}
+
+// What PHP itself says goes with the errors, and so does what a file of the project prints, such as a
+// var_dump() left in a migration. Neither belongs in SQL that is being saved to a file.
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
+ob_start(static function (string $text): string {
+    fwrite(STDERR, $text);
+
+    return '';
+}, 1);
+
+// Where the program that starts this one leaves the output not to block, what does not fit in it at once
+// would be lost with no error.
+stream_set_blocking(STDOUT, true);
+
+// A warning is a mistake too, such as a variable that does not exist, which leaves a hole in the SQL.
+// What is deprecated still works, and an old migration has to go on giving the same SQL.
+set_error_handler(static function (int $level, string $message, string $file, int $line): bool {
+    if ((error_reporting() & $level) === 0) {
+        return false;
+    }
+
+    throw new ErrorException($message, 0, $level, $file, $line);
+}, E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
+
+// A file of the project that calls exit would end this with 0, and a script would take it for done.
+$run = new class {
+    public bool $ended = false;
+};
+register_shutdown_function(static function () use ($run): void {
+    if (!$run->ended) {
+        fwrite(STDERR, "The command stopped before its end, in a file that it was reading.\n");
+
+        exit(1);
+    }
+});
+
+// Not $argv, which the analyser takes for a variable that PHP 8.5 may leave out.
+$typed = array_filter((array) ($_SERVER['argv'] ?? []), is_string(...));
+
+$code = new Console(
+    static function (string $text): void {
+        fwrite(STDOUT, $text);
+    },
+    static function (string $text): void {
+        fwrite(STDERR, $text);
+    }
+)->run(array_values($typed));
+$run->ended = true;
+
+exit($code->value);

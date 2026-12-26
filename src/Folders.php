@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations;
 
+use InvalidArgumentException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
@@ -20,6 +21,24 @@ use function scandir;
  */
 final readonly class Folders
 {
+    /** What a new migration holds. It throws, so that nothing runs before its steps are written. */
+    private const string TEMPLATE = <<<'PHP'
+        <?php
+
+        declare(strict_types=1);
+
+        use Rak200\Migrations\Migration;
+        use Rak200\SqlBuilder\Dialect\Dialect;
+
+        return new class implements Migration {
+            public function up(Dialect $dialect): iterable
+            {
+                throw new LogicException('This migration has no steps yet.');
+            }
+        };
+
+        PHP;
+
     /** @var list<string> */
     private array $patterns;
 
@@ -64,6 +83,10 @@ final readonly class Folders
 
         foreach ($this->patterns as $pattern) {
             foreach ($this->folders($pattern) as [$folder, $module]) {
+                if ($module !== null && !File::isDir($folder)) {
+                    continue;
+                }
+
                 foreach ($this->entries($folder) as $entry) {
                     $path = Path::join($folder, $entry);
 
@@ -95,7 +118,48 @@ final readonly class Folders
     }
 
     /**
-     * The folders a pattern stands for, each with its module.
+     * Writes a new migration, with no steps yet, that runs after every other one.
+     *
+     * It creates the folder of migrations, and not the one of a module: a name typed wrong would be a
+     * module more.
+     *
+     * @param string      $name   what it does, such as `add_plan_to_users`. `AddPlanToUsers` gives the same
+     * @param null|string $module the module it is for, where a folder has a `*`
+     *
+     * @throws InvalidArgumentException  when the name cannot be a migration's, or there is no such module
+     * @throws InvalidMigrationException when the migrations that are there cannot be read
+     */
+    public function create(string $name, ?string $module = null): MigrationFile
+    {
+        $words = Str::toSnake($name);
+
+        if (!Regex::matches('/^[a-z0-9_]+$/D', $words)) {
+            throw new InvalidArgumentException("The name of a migration has letters with no accent, digits and _, such as add_plan_to_users; '{$name}' is not one.");
+        }
+
+        $folders = Arr::flatMap($this->patterns, $this->folders(...));
+        $folder = Arr::findOrNull($folders, static fn (array $folder): bool => $folder[1] === $module)[0] ?? null;
+
+        if ($folder === null) {
+            $modules = Str::join(Arr::unique(Arr::flatMap($folders, static fn (array $folder): array => $folder[1] === null ? [] : [$folder[1]])), ', ');
+
+            throw new InvalidArgumentException(
+                ($module === null ? 'Say which module the migration is for.' : "There is no module '{$module}'.")
+                . ($modules === '' ? ' The project has none.' : " The project has: {$modules}.")
+            );
+        }
+
+        File::mkdir($folder);
+        $version = Version::next(Arr::lastOrNull($this->migrations())?->version);
+        $file = new MigrationFile(Path::join($folder, "{$version}_{$words}.php"), $module);
+        File::write($file->path, self::TEMPLATE);
+
+        return $file;
+    }
+
+    /**
+     * The folders a pattern stands for, each with its module. Where a `*` names the module, its folder of
+     * migrations may not be there.
      *
      * @return list<array{string, ?string}>
      */
@@ -114,10 +178,9 @@ final readonly class Folders
 
         foreach ($this->entries($parent) as $entry) {
             $module = Regex::matchOrNull($name, $entry)[1] ?? null;
-            $folder = Path::join($parent, $entry, $rest);
 
-            if ($module !== null && File::isDir($folder)) {
-                $folders[] = [$folder, $module];
+            if ($module !== null && File::isDir(Path::join($parent, $entry))) {
+                $folders[] = [Path::join($parent, $entry, $rest), $module];
             }
         }
 

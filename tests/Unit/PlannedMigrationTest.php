@@ -14,6 +14,7 @@ use Rak200\Migrations\PlannedStep;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 
 use function array_map;
 
@@ -70,6 +71,31 @@ final class PlannedMigrationTest extends TestCase
     public function testAMigrationCanHaveNoStep(): void
     {
         $this->assertSame([], new PlannedMigration($this->folder->migration('return [];'), self::target())->steps);
+    }
+
+    #[DataProvider('transactions')]
+    public function testItSaysWhetherItRunsInATransaction(bool $mariaDb, string $body): void
+    {
+        $file = $this->folder->migration($body);
+
+        $this->assertSame($mariaDb, new PlannedMigration($file, self::target())->inTransaction);
+        $this->assertTrue(new PlannedMigration($file, new Target(new PostgresDialect('18')))->inTransaction);
+    }
+
+    /** @return iterable<string, array{bool, string}> whether it does on MariaDB, as PostgreSQL has all of them in one */
+    public static function transactions(): iterable
+    {
+        $rows = "Rak200\\SqlBuilder\\Dml\\Update::create()->table('users')->set('a', 1)->where(Rak200\\SqlBuilder\\Common\\Expr::isNull('a'))";
+
+        yield 'no step' => [true, 'return [];'];
+
+        yield 'builders of rows' => [true, "yield {$rows}; yield {$rows};"];
+
+        yield 'raw SQL with nothing for MariaDB' => [true, "yield {$rows}; yield new RawSql(mariadb: [], pgsql: 'SELECT 1');"];
+
+        yield 'raw SQL' => [false, "yield {$rows}; yield new RawSql('SELECT 1', 'SELECT 1');"];
+
+        yield 'a builder of a table' => [false, "yield Table::alter('users')->dropIndex('a'); yield {$rows};"];
     }
 
     #[DataProvider('refusals')]

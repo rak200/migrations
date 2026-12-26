@@ -107,7 +107,7 @@ final readonly class DropGuard
     }
 
     /** The words of a statement, one space apart, with `"` for each thing quoted, and no comments. */
-    private static function outline(string $sql, Engine $engine): string
+    public static function outline(string $sql, Engine $engine): string
     {
         [$pattern, $sql] = match ($engine) {
             Engine::MariaDB => [self::MARIADB, $sql],

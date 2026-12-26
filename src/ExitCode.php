@@ -1,0 +1,22 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations;
+
+/**
+ * How a command ended, as the number that a script reads.
+ *
+ * @author rak200 <rak.ricardo@windowslive.com>
+ */
+enum ExitCode: int
+{
+    /** It is done, or there was nothing to do. */
+    case Done = 0;
+
+    /** It failed, or was refused. */
+    case Failed = 1;
+
+    /** It was typed wrong, and nothing ran. */
+    case Usage = 2;
+}
