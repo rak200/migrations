@@ -6,7 +6,6 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 With no database:
 
-- #9 — a policy file that says what a project allows and how to connect
 - #10 — a command, with `make`, `sql` and `lint`
 
 On MariaDB and PostgreSQL:

@@ -27,17 +27,28 @@ final readonly class Plan
     /**
      * Renders every migration, and runs nothing.
      *
-     * @throws InvalidMigrationException when a step of one of them cannot be rendered, or drops, renames
-     *                                   or truncates
+     * @param list<MigrationFile> $files the migrations, in the order they run
+     *
+     * @throws InvalidMigrationException when a step of one of them cannot be rendered, or breaks a rule
+     *                                   that is on
      */
     public function __construct(
         /** The server the plan is for. */
         public Target $target,
-        MigrationFile ...$files
+        array $files,
+        /**
+         * The rules of policy that are off, as {@see Policy::off()} gives them.
+         *
+         * @var list<Rule>
+         */
+        public array $off = []
     ) {
-        $this->migrations = Arr::map(Arr::values($files), static function (MigrationFile $file) use ($target): PlannedMigration {
+        $this->migrations = Arr::map($files, static function (MigrationFile $file) use ($target, $off): PlannedMigration {
             $migration = new PlannedMigration($file, $target);
-            DropGuard::check($migration, $target->engine);
+
+            if (!Arr::contains($off, Rule::NoDrop)) {
+                DropGuard::check($migration, $target->engine);
+            }
 
             return $migration;
         });

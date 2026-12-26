@@ -125,7 +125,7 @@ final class RecordedMigrationTest extends TestCase
         $this->assertSame([], $sameFile->now);
         $this->assertStringContainsString('Its placeholders and its values do not match', (string) $sameFile->error?->getMessage());
         $this->assertTrue($edited?->edited);
-        $this->assertStringStartsWith("{$file->path}: syntax error", (string) $edited->error?->getMessage());
+        $this->assertStringStartsWith("{$file->path}, line 10: syntax error", (string) $edited->error?->getMessage());
     }
 
     public function testItIsRenderedForTheServerOfThen(): void

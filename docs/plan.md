@@ -12,7 +12,7 @@ use Rak200\Migrations\Target;
 use Rak200\SqlBuilder\Dialect\Dialect;
 
 $target = new Target(Dialect::fromPdo($pdo));
-$plan = new Plan($target, ...$folders->migrations());
+$plan = new Plan($target, $folders->migrations());
 
 foreach ($plan->migrations as $migration) {
     $migration->file; // the MigrationFile
@@ -29,7 +29,7 @@ foreach ($plan->migrations as $migration) {
 }
 ```
 
-`$folders` is a [`Folders`](migrations.md#folders). The parts of a plan are a `PlannedMigration` for each file, a `PlannedStep` for each step, and sql-builder's `PreparedStatement` for each statement. A step can have several: PostgreSQL creates a table and its index in two.
+`$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. The parts of a plan are a `PlannedMigration` for each file, a `PlannedStep` for each step, and sql-builder's `PreparedStatement` for each statement. A step can have several: PostgreSQL creates a table and its index in two.
 
 ## What it refuses
 
@@ -68,7 +68,7 @@ Dropping an index, a constraint, a trigger, a view, a routine, a default or a `N
 
 The SQL is read as the server reads it. Words in strings, comments and quoted names do not count. What MariaDB runs inside `/*! … */` does, and so does the code of a `DO` on PostgreSQL. The body of a routine counts on MariaDB, and not on PostgreSQL, where it is a string.
 
-This guards against mistakes, and is not a barrier: a `DELETE` is not seen, nor SQL that `EXECUTE` builds. It cannot be turned off yet.
+This guards against mistakes, and is not a barrier: a `DELETE` is not seen, nor SQL that `EXECUTE` builds. A project can turn it off in its [policy file](policy.md#rule), as `Rule::NoDrop`.
 
 ## `Target` and `Engine`
 
