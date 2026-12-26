@@ -22,7 +22,7 @@ enum Engine: string
     {
         return match ($this) {
             self::MariaDB => '12.3',
-            self::PostgreSQL => '17',
+            self::PostgreSQL => '18',
         };
     }
 }
