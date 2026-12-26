@@ -15,7 +15,7 @@ What the function of [`connect()`](policy.md#policy) returns: a connection that 
 
 `getenv()` gives false for a variable that is not there. That and an empty string count as nothing, in a list too.
 
-It connects to the server itself. A pooler that shares connections between transactions, such as PgBouncer in transaction mode, would lose what is set below.
+It connects to the server itself. A pooler that shares connections between transactions, such as PgBouncer in transaction mode, would lose what is set below, and the [lock of a run](runs.md#the-lock) too.
 
 ## `Database`
 
@@ -26,10 +26,14 @@ use Rak200\Migrations\Database;
 
 $database = new Database($policy->connection(), $policy);
 
-$database->name;   // 'db-1/app', as the server calls it
-$database->target; // the Target, for a Plan
-$database->pdo;    // the same connection, ready for the migrations
+$database->name;        // 'db-1/app', as the server calls it
+$database->target;      // the Target, for a Plan
+$database->pdo;         // the same connection, ready for the migrations
+$database->environment; // the one that the Connection says
+$database->lockTimeout; // how long a statement waits for a lock on it
 ```
+
+A third argument takes the place of the [limit of the policy](runs.md#waiting-for-a-lock) on this connection. `run()` and `execute()`, with which the library runs its statements, are internal, and can change in any release.
 
 It refuses:
 
@@ -76,12 +80,14 @@ And some names change: a container gets another hostname each time it is created
 | both | native prepares | `prepare()` refuses a string with two statements. `exec()` would run both, so nothing goes through it |
 | both | PDO gives a row as the server does, with the names of its columns, `NULL` and numbers unchanged | what the [history](history.md) holds is read in one way |
 | both | UTF-8 | text arrives as it was written |
+| both | a [limit on the wait for a lock](runs.md#waiting-for-a-lock) | a change that waits for a table does not stop the site for long |
+| both | a transaction that does nothing ends after 30 s, and a session after 10 minutes | a runner that hangs does not keep its locks |
 | MariaDB | `autocommit` on | what runs outside a transaction is kept |
 | MariaDB | `sql_mode`, with `STRICT_ALL_TABLES`, `ERROR_FOR_DIVISION_BY_ZERO`, `NO_AUTO_CREATE_USER` and `NO_ENGINE_SUBSTITUTION` alone | a value that does not fit is refused, and a string or a quote is read in one way |
 | PostgreSQL | `standard_conforming_strings` on | a backslash in a string is only that |
 | PostgreSQL | `search_path`, when the policy has a [`searchPath()`](policy.md#policy) | a name with no schema is looked for in the same place everywhere |
 
-Anything else stays as the project set it, such as the time zone. So does the collation of a connection that is already in UTF-8, since a view keeps the one it was created with, and has to work with the application's.
+Anything else stays as it was, such as the time zone. So does a limit on how long a statement runs, `max_statement_time` on MariaDB and `statement_timeout` on PostgreSQL, which would end a long `ALTER TABLE`. And so does the collation of a connection that is already in UTF-8, since a view keeps the one it was created with, and has to work with the application's.
 
 Without the strict part, MariaDB cuts a value to fit and reports success, so a column made shorter loses the end of what it holds. An old database may need that, and [`Rule::StrictMode`](policy.md#rule) turned off removes `STRICT_ALL_TABLES`.
 

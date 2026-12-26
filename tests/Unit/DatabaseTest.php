@@ -13,11 +13,13 @@ use Rak200\Migrations\Database;
 use Rak200\Migrations\Engine;
 use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\UnsupportedTargetException;
+use Rak200\Migrations\LockTimeout;
 use Rak200\Migrations\Policy;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Str;
 
 /**
@@ -41,18 +43,18 @@ final class DatabaseTest extends TestCase
 
     private const string MARIADB_COLLATION = 'SELECT @@collation_connection';
 
-    private const string MARIADB_SET = "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci, autocommit = 1, sql_mode = 'STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'";
+    private const string MARIADB_SET = "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci, autocommit = 1, sql_mode = 'STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION', lock_wait_timeout = 2, innodb_lock_wait_timeout = 2, idle_transaction_timeout = 30, wait_timeout = 600";
 
     private const string PGSQL_NAME = "SELECT CONCAT(system_identifier, '/', current_database()) FROM pg_control_system()";
 
-    private const string PGSQL_SET = "SELECT set_config('client_encoding', 'UTF8', false), set_config('standard_conforming_strings', 'on', false), set_config('search_path', COALESCE(?, current_setting('search_path')), false)";
+    private const string PGSQL_SET = "SELECT set_config('client_encoding', 'UTF8', false), set_config('standard_conforming_strings', 'on', false), set_config('search_path', COALESCE(?, current_setting('search_path')), false), set_config('lock_timeout', ?, false), set_config('idle_in_transaction_session_timeout', ?, false), set_config('idle_session_timeout', ?, false)";
 
     public function testItAsksMariaDbForItsNameAndThenSetsTheConnection(): void
     {
         $pdo = self::mariaDb();
         $database = new Database(new Connection($pdo, 'production', 'db-1/app'), self::policy());
 
-        $this->assertSame([$pdo, 'db-1/app'], [$database->pdo, $database->name]);
+        $this->assertSame([$pdo, 'db-1/app', 'production', 2], [$database->pdo, $database->name, $database->environment, $database->lockTimeout->seconds]);
         $this->assertSame([Engine::MariaDB, '12.3.4'], [$database->target->engine, $database->target->dialect->version]);
         $this->assertSame([[self::MARIADB_NAME, []], [self::MARIADB_COLLATION, []], [self::MARIADB_SET, []]], $pdo->ran);
         $this->assertSame(self::ATTRIBUTES, $pdo->attributes);
@@ -65,7 +67,7 @@ final class DatabaseTest extends TestCase
 
         $this->assertSame([$pdo, '7412/app'], [$database->pdo, $database->name]);
         $this->assertSame([Engine::PostgreSQL, '18.7'], [$database->target->engine, $database->target->dialect->version]);
-        $this->assertSame([[self::PGSQL_NAME, []], [self::PGSQL_SET, [null]]], $pdo->ran);
+        $this->assertSame([[self::PGSQL_NAME, []], [self::PGSQL_SET, [null, '2s', '30s', '600s']]], $pdo->ran);
         $this->assertSame(self::ATTRIBUTES, $pdo->attributes);
     }
 
@@ -75,7 +77,32 @@ final class DatabaseTest extends TestCase
 
         new Database(new Connection($pdo, 'production', '7412/app'), self::policy()->searchPath('my app', 'public'));
 
-        $this->assertSame([self::PGSQL_SET, ['"my app", "public"']], $pdo->ran[1]);
+        $this->assertSame([self::PGSQL_SET, ['"my app", "public"', '2s', '30s', '600s']], $pdo->ran[1]);
+    }
+
+    /** @param array{int, int, string} $limits of a table and of a row on MariaDB, and on PostgreSQL */
+    #[DataProvider('limits')]
+    public function testAStatementWaitsForALockAsLongAsItWasTold(string $environment, ?LockTimeout $limit, ?int $seconds, array $limits): void
+    {
+        $policy = self::policy()->turnOff(Rule::RightDatabase)->lockTimeout('3s')->lockTimeoutIn('quiet', '20s');
+        $mariaDb = new Database(new Connection($maria = self::mariaDb(), $environment), $policy, $limit);
+        $postgreSql = new Database(new Connection($pg = self::postgreSql(), $environment), $policy, $limit);
+
+        $this->assertSame([$seconds, $seconds], [$mariaDb->lockTimeout->seconds, $postgreSql->lockTimeout->seconds]);
+        $this->assertStringContainsString(", lock_wait_timeout = {$limits[0]}, innodb_lock_wait_timeout = {$limits[1]}, ", $maria->ran[2][0]);
+        $this->assertSame([null, $limits[2], '30s', '600s'], $pg->ran[1][1]);
+    }
+
+    /** @return iterable<string, array{string, ?LockTimeout, ?int, array{int, int, string}}> */
+    public static function limits(): iterable
+    {
+        yield 'by the policy' => ['production', null, 3, [3, 3, '3s']];
+
+        yield 'by the policy, in the environment' => ['quiet', null, 20, [20, 20, '20s']];
+
+        yield 'by the run' => ['quiet', new LockTimeout('1s'), 1, [1, 1, '1s']];
+
+        yield 'with no limit' => ['production', new LockTimeout('none'), null, [31536000, 100000000, '0s']];
     }
 
     public function testMariaDbIsNotStrictWhereTheRuleIsOff(): void
@@ -158,6 +185,16 @@ final class DatabaseTest extends TestCase
 
         $this->assertSame('answer', $database->run('SELECT ?', 'a', null, 7)->fetchColumn());
         $this->assertSame(['SELECT ?', ['a', null, 7]], $pdo->ran[2]);
+    }
+
+    public function testItRunsAStatementOfAMigrationWithEachValueInItsType(): void
+    {
+        $pdo = new FakePdo('pgsql', '18.7', [self::PGSQL_NAME => '7412/app', 'INSERT' => 2]);
+        $database = new Database(new Connection($pdo, 'production', '7412/app'), self::policy());
+
+        $this->assertSame(2, $database->execute(new PreparedStatement('INSERT INTO t VALUES (?, ?, ?)', ['a', false, 7]))->rowCount());
+        $this->assertSame(['INSERT INTO t VALUES (?, ?, ?)', []], $pdo->ran[2]);
+        $this->assertSame([['a', PDO::PARAM_STR], [false, PDO::PARAM_BOOL], [7, PDO::PARAM_INT]], $pdo->bound);
     }
 
     public function testTheLineToPasteIsCodeThatPhpReads(): void

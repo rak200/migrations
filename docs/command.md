@@ -1,12 +1,14 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. None of these needs a database or a password:
+`vendor/bin/migrations` takes a verb. Only the last two use a database:
 
 | Verb | What it does |
 | --- | --- |
 | [`make <name>`](#make) | writes a new migration, and prints its path |
 | [`sql`](#sql) | prints the SQL of every migration, for one of the servers |
 | [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
+| [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
+| [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
 It reads the project's [policy file](policy.md): `migrations.php` in the current folder, or the one that `--config=` names. `--help` shows what each verb takes.
 
@@ -53,6 +55,17 @@ It finds what [the plan refuses](plan.md#what-it-refuses) in every migration, on
 
 The first two go away with one migration for each change, and one for the rows.
 
+## `watch` and `cancel`
+
+```
+vendor/bin/migrations watch --connection=production
+vendor/bin/migrations cancel --connection=production
+```
+
+Both are for another terminal, while a run goes on: `watch` shows [what it waits for](runs.md#what-a-run-waits-for), and `cancel` [stops it](runs.md#stopping-a-run). With no run, they say so and exit 0.
+
+`--connection=` is one of the names of [`connect()`](policy.md#policy). Without it, it is `default`.
+
 ## How it ends
 
 | Exit code | `ExitCode` | Meaning |
@@ -60,6 +73,7 @@ The first two go away with one migration for each change, and one for the rows.
 | 0 | `ExitCode::Done` | done, or nothing to do |
 | 1 | `ExitCode::Failed` | failed, or refused |
 | 2 | `ExitCode::Usage` | typed wrong, such as an option that does not exist: nothing ran |
+| 4 | `ExitCode::Busy` | another session is in the way, and nothing is half done: worth another try |
 
 A failure never exits 0. A PHP warning in a file of the project counts as one, such as for a variable that does not exist, and so does a file that calls `exit`. What PHP only deprecates does not.
 
@@ -76,7 +90,7 @@ What the verbs do is in classes, for a project that already has a console:
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | `Console` | runs the whole command, with `run()` |
 
-`Console` takes two functions to write with, one for what a verb gives and one for what went wrong. `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
+`Console` takes two functions to write with, one for what a verb gives and one for what went wrong. A third one, for a test, takes the place of `usleep()`. `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
 
 ```php
 use Rak200\Migrations\Console;

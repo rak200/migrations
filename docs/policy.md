@@ -1,6 +1,6 @@
 # The policy file
 
-What a project decides of its migrations is in one PHP file, `migrations.php`, at the project's root. It says where the migrations are, which servers they run on, how to connect, and which rules are off:
+What a project decides of its migrations is in one PHP file, `migrations.php`, at the project's root. It says where the migrations are, which servers they run on, how to connect, how long a statement waits for a lock, and which rules are off:
 
 ```php
 use Rak200\Migrations\Connection;
@@ -22,7 +22,7 @@ The [command](command.md) looks for it in the current folder, or where `--config
 
 ## `Policy`
 
-These write the policy. A call of `history()` or `codeVersion()` takes the place of the one before, and any other adds to it:
+These write the policy. A second call of `history()`, `codeVersion()`, `lockTimeout()`, or of `lockTimeoutIn()` for the same environment, takes the place of the first. Any other adds to it:
 
 | Method | What it says |
 | --- | --- |
@@ -33,6 +33,8 @@ These write the policy. A call of `history()` or `codeVersion()` takes the place
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
 | `history(string $name, bool $ownDatabase)` | where the [history](history.md#where-it-is) is, when not in the usual place |
 | `codeVersion(string\|false\|null $version)` | the version of the project's code, such as its commit, for the [history](history.md#what-it-holds). It can come from `getenv()` too, as in a [`Connection`](connection.md#connection) |
+| `lockTimeout(string $limit)` | how long a statement [waits for a lock](runs.md#waiting-for-a-lock), such as `4s`, or `none`. Without it, 2 s |
+| `lockTimeoutIn(string $environment, string $limit)` | the same in one environment alone |
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
 | `turnOffIn(string $environment, Rule $rule, Rule ...$others)` | rules that are off in one environment alone |
 
@@ -49,8 +51,10 @@ $policy->searchPath;              // the schemas of searchPath(), or none
 $policy->history;                 // the name of the history: 'migrations', or another
 $policy->historyOwnDatabase;      // whether it is in a database of its own, on MariaDB
 $policy->codeVersion;             // the version of the project's code, or null
+$policy->connections();           // the names of the connections
 $policy->connection();            // calls the function of 'default'
 $policy->connection('test');      // or the one of another name
+$policy->lockTimeoutFor('ci');    // the LockTimeout of an environment
 $policy->off('production');       // the rules that are off in an environment
 $policy->off();                   // the rules that are off in every one
 ```
@@ -76,6 +80,7 @@ The environment is the one that the connection gives, written the same way: `CI`
 | Rule | What it asks | What turning it off allows |
 | --- | --- | --- |
 | `Rule::NoDrop` | that a migration [drops, renames and truncates nothing](plan.md#nothing-is-dropped) | all three |
+| `Rule::OneRun` | that there is [one run at a time](runs.md#the-lock) | two at once, which can apply the same migration twice |
 | `Rule::RightDatabase` | that the connection names its database, and that the server [gives the same name](connection.md#the-right-database) | any database, such as one in a container that is created on each run |
 | `Rule::StrictMode` | that MariaDB [refuses a value that does not fit](connection.md#what-is-set) | a value cut to fit, with no error |
 

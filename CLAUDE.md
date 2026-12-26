@@ -26,14 +26,18 @@ src/               # Migration, Version, and Folders, which finds each Migration
 │                  # Policy, which a project writes in its migrations.php, with each Rule; Connection, what
 │                  # it knows of a database, and Database, which checks that it is the right one and sets it;
 │                  # History, the table of what ran there (HistoryTable), with a row for each Attempt;
+│                  # RunLock, which one run at a time has, and the Run that has it; Retries, which runs again
+│                  # what gave up a lock, by the LockTimeout; RunWatch, what a run waits for, and RunCancel,
+│                  # which stops it, each from a session of its own;
 │                  # Console, which reads what was typed and ends in an ExitCode; Lint, what is wrong or
 │                  # risky in every migration
 └── Exception/     # what the library throws
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
-├── Integration/   # what a plan holds and what it refuses, what a connection is set for, and what a history
-│                  # keeps, on MariaDB and PostgreSQL (group `database`), and the script in a process of its own
-└── Fixtures/      # a temporary folder, a connection to no server, a migration with every kind of step,
-                   # and the statements that DropGuard refuses and lets through
+├── Integration/   # what a plan holds and what it refuses, what a connection is set for, what a history keeps,
+│                  # and how a run is kept alone, waits and is stopped, on MariaDB and PostgreSQL (group
+│                  # `database`), and the script in a process of its own
+└── Fixtures/      # a temporary folder, a connection to no server, a runner for a process of its own, a
+                   # migration with every kind of step, and the statements that DropGuard refuses and lets through
 docs/              # one page per unit, indexed by docs/README.md
 ```

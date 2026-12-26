@@ -19,4 +19,7 @@ enum ExitCode: int
 
     /** It was typed wrong, and nothing ran. */
     case Usage = 2;
+
+    /** Another session of the database is in the way, and nothing is half done: worth another try. */
+    case Busy = 4;
 }
