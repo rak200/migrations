@@ -1,0 +1,99 @@
+# One run at a time
+
+A run applies migrations to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. And from another terminal, `watch` shows what the run waits for, and `cancel` stops it.
+
+No verb starts a run yet.
+
+## The lock
+
+A run takes an advisory lock before it reads the [history](history.md), on the connection that runs its migrations. It tries once. A second run changes nothing, and a `BusyException` says whose the first is:
+
+> Another run is going on in db-1/app, so nothing ran. It is of deployer from 10.0.0.5, in session 61.
+
+- There is one lock for each history. Two projects in one database, each with [its own](history.md#where-it-is), can run at the same time.
+- The server frees it when the session ends, however it ends. When a runner is killed, that is at once, or when the statement that it left on the server ends.
+- A runner that hangs does not keep it for long: the server ends a transaction that does nothing after 30 s, and a session after 10 minutes.
+
+With [`Rule::OneRun`](policy.md#rule) off there is no lock. The project then has to see to it that one run goes on at a time, and `watch` and `cancel` find none.
+
+## Waiting for a lock
+
+A change to a table waits until every transaction that used the table ends. What comes after the change waits behind it, reads included, so one long report can stop a site. That is why a statement waits 2 s for a lock, and then gives up.
+
+The [policy file](policy.md#policy) says another limit, for every environment or for one alone:
+
+```php
+->lockTimeout('4s')
+->lockTimeoutIn('production', '1s')
+```
+
+It is in seconds. `none` is no limit, for an application in maintenance.
+
+A statement that gave up is tried again after 1 s, then 2 s and then 4 s, and the sessions behind it pass meanwhile. The fourth time that it gives up, it fails.
+
+- **In a transaction, the whole migration is tried again**, since all of it was undone. Outside one, only the statement is, since it did nothing.
+- **What took longer than 5 s is not tried again**, since all of it would be done again. So with a limit of 5 s or more there is one try.
+- **What can have left something is not tried again.** On MariaDB, the rows that a statement wrote to a table with no transactions stay, such as one with `ENGINE = Aria`. And a procedure or a block can commit a part of what it does.
+
+A statement that the server ended because of a deadlock counts as one that gave up.
+
+The limit is for each wait, and not for the site. Four tries of 2 s can hold it for 8 s, and a migration in a transaction keeps the locks that it has until it ends.
+
+`LockTimeout` is a limit, with its `$seconds`, which are null for `none`. As the third argument of a [`Database`](connection.md#database), it takes the place of the policy's for one run:
+
+```php
+new Database($policy->connection(), $policy, new LockTimeout('10s'));
+```
+
+## What a run waits for
+
+```
+$ vendor/bin/migrations watch
+The run is of deployer from 10.0.0.5, in session 61.
+
+ALTER TABLE users ALTER id TYPE BIGINT
+  1 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 0.
+  2 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 12.
+  5 s: running. Sessions that wait behind it: 12.
+
+The run ended.
+```
+
+It says nothing of a statement in its first second. After that it speaks more seldom as the statement takes longer, and at least once a minute. The time is since the statement began.
+
+How much it can say is up to the server:
+
+| | PostgreSQL | MariaDB, with the `PROCESS` privilege | MariaDB, without it |
+| --- | --- | --- | --- |
+| waiting for a table | the sessions that block it | the sessions with a transaction open, the oldest first. The server does not say which of them has the table | only that it waits |
+| waiting for a row | the sessions that block it | the sessions that block it | `running`, since the server does not say that it waits |
+| the sessions behind it | how many | how many. For a table, all that began to wait for one after it, since the server does not say which | nothing |
+
+## Stopping a run
+
+Killing the runner does not stop its statement. The server goes on with it, and the site waits behind it. Outside a transaction, what it changes then stays, with nobody to record it. Only a wait for a table on MariaDB ends by itself, about a second after the runner. `cancel` stops the statement on the server, and waits for the run to end:
+
+```
+$ vendor/bin/migrations cancel
+Stopping after 34 s: ALTER TABLE users ALTER id TYPE BIGINT
+The run ended.
+```
+
+- It works on a statement that waits and on one that runs, and also when the runner is gone.
+- The statement leaves nothing behind, with [the same exceptions](#waiting-for-a-lock) as one that gave up. The run fails, and a runner that is still there writes the code of the error to the [history](history.md): `1317` on MariaDB, and `57014` on PostgreSQL.
+- It stops only a statement of a migration, and never what the runner writes to the history.
+- The user of the run can do it, so the same connection is enough. Another user needs the server's own right to end the statements of others.
+
+After 10 s with nothing to stop, or with a statement that has not ended yet, it exits 4. To undo a long statement can take as long as it took.
+
+## Inside
+
+These classes are internal, and can change in any release:
+
+| Class | What it does |
+| --- | --- |
+| `RunLock` | takes the lock (`take()`), frees it (`release()`), and finds the run that has it (`holder()`) |
+| `Run` | what the server shows of that run: whose it is (`owner()`), its statement (`summary()`), and for how long it goes on (`time()`) |
+| `RunWatch` | what `watch` does (`follow()`) |
+| `RunCancel` | what `cancel` does (`stop()`) |
+| `Retries` | runs a statement (`statement()`) or a migration in a transaction (`transaction()`), again when it gave up (`gaveUp()`) |

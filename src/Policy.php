@@ -23,8 +23,8 @@ use Rak200\Utils\Str;
 use function get_debug_type;
 
 /**
- * What a project decides of its migrations: the servers, the folders, the connections and the rules
- * that are off.
+ * What a project decides of its migrations: the servers, the folders, the connections, how long a
+ * statement waits for a lock, and the rules that are off.
  *
  * The project writes it in a file that returns it, and that is tracked with the code. So a rule is
  * turned off where a person reviews it, and not by an option of a command.
@@ -65,6 +65,12 @@ final class Policy
     /** @var array<string, Closure(): mixed> */
     private array $connections = [];
 
+    /** How long a statement waits for a lock, where the environment has no limit of its own. */
+    private LockTimeout $lockTimeout;
+
+    /** @var array<string, LockTimeout> the limits of some environments, by name */
+    private array $lockTimeouts = [];
+
     /**
      * The environments each rule is off in, by its name. Null is every one.
      *
@@ -72,7 +78,10 @@ final class Policy
      */
     private array $off = [];
 
-    private function __construct() {}
+    private function __construct()
+    {
+        $this->lockTimeout = new LockTimeout('2s');
+    }
 
     /** A policy with every rule on, and nothing else yet. */
     public static function create(): self
@@ -211,6 +220,31 @@ final class Policy
         return $this;
     }
 
+    /**
+     * Says how long a statement waits for a lock before it gives up, such as `10s`, or `none` for no
+     * limit. Without this it is 2 s.
+     *
+     * @throws InvalidPolicyException for a limit that is neither
+     */
+    public function lockTimeout(string $limit): self
+    {
+        $this->lockTimeout = self::limit($limit);
+
+        return $this;
+    }
+
+    /**
+     * Says it for one environment alone.
+     *
+     * @throws InvalidPolicyException for a limit that is neither seconds nor `none`
+     */
+    public function lockTimeoutIn(string $environment, string $limit): self
+    {
+        $this->lockTimeouts[$environment] = self::limit($limit);
+
+        return $this;
+    }
+
     /** Turns rules off in every environment. */
     public function turnOff(Rule $rule, Rule ...$others): self
     {
@@ -245,6 +279,22 @@ final class Policy
         }));
     }
 
+    /** How long a statement waits for a lock in an environment. */
+    public function lockTimeoutFor(string $environment): LockTimeout
+    {
+        return $this->lockTimeouts[$environment] ?? $this->lockTimeout;
+    }
+
+    /**
+     * The names of the connections.
+     *
+     * @return list<string>
+     */
+    public function connections(): array
+    {
+        return Arr::keys($this->connections);
+    }
+
     /**
      * Connects to a database, with the function the project gave for that name.
      *
@@ -255,7 +305,7 @@ final class Policy
     public function connection(string $name = 'default'): Connection
     {
         if (!Arr::hasKey($this->connections, $name)) {
-            $names = Str::join(Arr::keys($this->connections), ', ');
+            $names = Str::join($this->connections(), ', ');
 
             throw new InvalidPolicyException("The policy has no connection named '{$name}'. " . ($names === '' ? 'connect() adds one.' : "It has: {$names}."));
         }
@@ -273,5 +323,14 @@ final class Policy
         }
 
         return $connection;
+    }
+
+    private static function limit(string $limit): LockTimeout
+    {
+        try {
+            return new LockTimeout($limit);
+        } catch (InvalidArgumentException $error) {
+            throw new InvalidPolicyException($error->getMessage(), previous: $error);
+        }
     }
 }

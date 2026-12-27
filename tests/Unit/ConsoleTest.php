@@ -6,6 +6,7 @@ namespace Rak200\Migrations\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Console;
 use Rak200\Migrations\ExitCode;
@@ -34,13 +35,25 @@ final class ConsoleTest extends TestCase
         bin/migrations lint [--config=<file>]
             Checks every migration for every server, and warns of what is risky. It exits 1 for an error.
 
-        The policy file says where the migrations are, and for which servers. It is migrations.php in the current folder, unless --config= says another.
+        bin/migrations watch [--connection=<name>] [--config=<file>]
+            Says what a run is doing on the server, and what it waits for, until it ends.
+
+        bin/migrations cancel [--connection=<name>] [--config=<file>]
+            Stops the run that is going on, and its statement on the server.
+
+        The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another.
 
         TEXT;
+
+    /** A run that does nothing now, as the server shows it. */
+    private const string IDLE = "[['session' => 61, 'user' => 'deployer', 'host' => null, 'shown' => 1, 'sql' => null, 'statement' => null, 'seconds' => '0', 'waits' => 0]]";
 
     private TemporaryFolder $folder;
 
     private string $current;
+
+    /** @var list<int> */
+    private array $pauses = [];
 
     protected function setUp(): void
     {
@@ -210,6 +223,88 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("Migrations: 1. Warnings: 1. Errors: 0.\n", $out);
     }
 
+    #[TestWith(['watch', "No run is going on in db-1/app.\n"])]
+    #[TestWith(['cancel', "No run is going on in db-1/app, so nothing was stopped.\n"])]
+    public function testWithNoRunThereIsNothingToDo(string $verb, string $out): void
+    {
+        $this->connections(['test' => 'throw new LogicException()', 'default' => self::server('[]')]);
+
+        $this->assertSame([ExitCode::Done, $out, ''], $this->type($verb));
+    }
+
+    public function testWatchFollowsTheRunOfTheConnectionItIsTold(): void
+    {
+        $this->connections(['default' => 'throw new LogicException()', 'test' => self::server('FakePdo::series(' . self::IDLE . ', [])')]);
+
+        $this->assertSame([ExitCode::Done, "The run is of deployer, in session 61.\n\nThe run ended.\n", ''], $this->type('watch', '--connection=test'));
+        $this->assertSame([500000], $this->pauses);
+    }
+
+    public function testCancelEndsWithTheCommandThatSaysWhenTheRunDoes(): void
+    {
+        $this->connections(['the test' => self::server(self::IDLE)]);
+
+        [$code, $out, $err] = $this->type('cancel', '--config=migrations.php', '--connection=the test');
+
+        $this->assertSame([ExitCode::Busy, ''], [$code, $out]);
+        $this->assertStringEndsWith(" after 10 minutes at the most.\n\nThis says when the run ends:\n\n  bin/migrations watch --config=migrations.php '--connection=the test'\n", $err);
+        $this->assertCount(100, $this->pauses);
+    }
+
+    #[TestWith(['watch'])]
+    #[TestWith(['cancel', '--connection=production'])]
+    public function testAConnectionHasToBeInThePolicyFile(string $verb, string ...$typed): void
+    {
+        $this->connections(['ci' => self::server('[]'), 'test' => self::server('[]')]);
+
+        $this->assertSame([ExitCode::Usage, '', <<<TEXT
+            --connection= has to say one of the connections in the policy file: ci, test.
+
+              bin/migrations {$verb} [--connection=<name>] [--config=<file>]
+
+            TEXT], $this->type($verb, ...$typed));
+    }
+
+    public function testAPolicyFileCanHaveNoConnection(): void
+    {
+        $this->connections([]);
+
+        $this->assertSame([ExitCode::Failed, '', <<<'TEXT'
+            The policy has no connection named 'default'. connect() adds one.
+
+            When it is corrected, this checks every migration:
+
+              bin/migrations lint
+
+            TEXT], $this->type('watch'));
+    }
+
+    /** @param string $answer what is wrong with the connection */
+    #[TestWith(['mysql', '12.3.4-MariaDB', 'db-2/app', 'This is the database db-2/app, and the connection is for db-1/app. Nothing ran on it.'])]
+    #[TestWith(['sqlite', '3.45.1', 'app', 'Migrations run on MariaDB from 12.3 and on PostgreSQL from 18, and this server is neither.'])]
+    public function testAWrongConnectionEndsWithTheSameCommand(string $driver, string $version, string $name, string $answer): void
+    {
+        $this->connections(['default' => "new Connection(new FakePdo('{$driver}', '{$version}', ['SELECT CONCAT' => '{$name}']), 'production', 'db-1/app')"]);
+
+        $this->assertSame([ExitCode::Failed, '', <<<TEXT
+            {$answer}
+
+            When it is corrected, type this again:
+
+              bin/migrations cancel --connection=default --config=migrations.php
+
+            TEXT], $this->type('cancel', '--connection=default', '--config=migrations.php'));
+    }
+
+    public function testWithNoLockARunCannotBeFound(): void
+    {
+        $this->connections(['default' => self::server('[]')], '->turnOffIn("production", Rule::OneRun)');
+
+        foreach (['watch', 'cancel'] as $verb) {
+            $this->assertSame([ExitCode::Failed, '', "A run is found by its lock, and in production it takes none: the policy file turns Rule::OneRun off.\n"], $this->type($verb));
+        }
+    }
+
     public function testThePolicyFileCanBeSomewhereElse(): void
     {
         $path = $this->folder->write('config/database.php', "<?php return Rak200\\Migrations\\Policy::create()->targets(pgsql: '18')->folders('../migrations');");
@@ -348,7 +443,36 @@ final class ConsoleTest extends TestCase
         $this->assertStringStartsWith('migrations make <name>', $err);
     }
 
-    /** Writes the policy of the project. It never connects, as no verb here uses a database. */
+    /**
+     * Writes the policy of a project that connects.
+     *
+     * @param array<string, string> $connections the code that gives each one, by its name
+     */
+    private function connections(array $connections, string $calls = ''): void
+    {
+        foreach ($connections as $name => $code) {
+            $calls .= "->connect('{$name}', static fn () => {$code})";
+        }
+
+        $this->folder->write('migrations.php', <<<PHP
+            <?php
+
+            use Rak200\\Migrations\\Connection;
+            use Rak200\\Migrations\\Policy;
+            use Rak200\\Migrations\\Rule;
+            use Rak200\\Migrations\\Tests\\Fixtures\\FakePdo;
+
+            return Policy::create()->targets('12.3')->folders('migrations'){$calls};
+            PHP);
+    }
+
+    /** The code of a connection to a server that shows a run, or none. */
+    private static function server(string $runs): string
+    {
+        return "new Connection(new FakePdo('mysql', '12.3.4-MariaDB', ['SELECT CONCAT' => 'db-1/app', 'SELECT l.' => {$runs}]), 'production', 'db-1/app')";
+    }
+
+    /** Writes the policy of the project. It never connects, as these verbs use no database. */
     private function policy(string $calls): void
     {
         $this->folder->write('migrations.php', "<?php return Rak200\\Migrations\\Policy::create(){$calls}->connect('default', static fn () => throw new LogicException('It connected.'));");
@@ -366,6 +490,9 @@ final class ConsoleTest extends TestCase
             },
             static function (string $text) use (&$err): void {
                 $err .= $text;
+            },
+            function (int $microseconds): void {
+                $this->pauses[] = $microseconds;
             }
         )->run(['bin/migrations', ...array_values($typed)]);
 

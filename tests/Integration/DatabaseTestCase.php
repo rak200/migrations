@@ -28,9 +28,8 @@ abstract class DatabaseTestCase extends TestCase
      */
     final protected function connect(Engine $engine, ?string $database = null, ?string $user = null): PDO
     {
-        $dsn = $this->dsn($engine);
         $pdo = new PDO(
-            $database === null ? $dsn : (string) preg_replace('~dbname=[^;]+~', "dbname={$database}", $dsn),
+            $this->dsn($engine, $database),
             $user ?? (string) getenv('TEST_DATABASE_USER'),
             (string) getenv('TEST_DATABASE_PASSWORD'),
             [PDO::ATTR_EMULATE_PREPARES => false]
@@ -53,8 +52,12 @@ abstract class DatabaseTestCase extends TestCase
         return $this->connect($engine, $database, $engine === Engine::MariaDB ? 'root' : null);
     }
 
-    /** Skips without the engine's DSN. */
-    final protected function dsn(Engine $engine): string
+    /**
+     * Skips without the engine's DSN.
+     *
+     * @param null|string $database another database than its own
+     */
+    final protected function dsn(Engine $engine, ?string $database = null): string
     {
         $variable = match ($engine) {
             Engine::MariaDB => 'TEST_MARIADB_DSN',
@@ -66,6 +69,6 @@ abstract class DatabaseTestCase extends TestCase
             $this->markTestSkipped("{$variable} is not set.");
         }
 
-        return $dsn;
+        return $database === null ? $dsn : (string) preg_replace('~dbname=[^;]+~', "dbname={$database}", $dsn);
     }
 }

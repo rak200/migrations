@@ -6,9 +6,11 @@ namespace Rak200\Migrations;
 
 use Closure;
 use InvalidArgumentException;
+use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\InvalidCommandException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
+use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
 use Rak200\Utils\Regex;
@@ -32,15 +34,18 @@ final readonly class Console
         'make' => ['<name>', ['--module' => '<module>'], 'Writes a new migration, and prints its path.'],
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
         'lint' => [null, [], 'Checks every migration for every server, and warns of what is risky. It exits 1 for an error.'],
+        'watch' => [null, ['--connection' => '<name>'], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
+        'cancel' => [null, ['--connection' => '<name>'], 'Stops the run that is going on, and its statement on the server.'],
     ];
 
     /**
      * Takes where to write.
      *
-     * @param Closure(string): void $out what a verb gives, such as SQL
-     * @param Closure(string): void $err what went wrong, and what to type next
+     * @param Closure(string): void    $out   what a verb gives, such as SQL
+     * @param Closure(string): void    $err   what went wrong, and what to type next
+     * @param null|Closure(int): mixed $pause lets some microseconds pass, in the place of `usleep()`
      */
-    public function __construct(private Closure $out, private Closure $err) {}
+    public function __construct(private Closure $out, private Closure $err, private ?Closure $pause = null) {}
 
     /**
      * Runs what was typed.
@@ -70,15 +75,23 @@ final readonly class Console
         }
 
         try {
-            return $this->verb($verb, self::operand($verb, Arr::slice($words, 1)), self::options($verb, $options));
+            $code = $this->verb($verb, self::operand($verb, Arr::slice($words, 1)), self::options($verb, $options));
+
+            if ($code === ExitCode::Busy) {
+                ($this->err)("\nThis says when the run ends:\n\n  " . self::next($program, 'watch', $options) . "\n");
+            }
+
+            return $code;
         } catch (InvalidCommandException $error) {
             ($this->err)("{$error->getMessage()}\n\n  " . self::usage($program, $verb) . "\n");
 
             return ExitCode::Usage;
         } catch (InvalidMigrationException|InvalidPolicyException $error) {
-            $config = Arr::filter($options, static fn (string $option): bool => Str::startsWith($option, '--config='));
-            $next = Str::join(Arr::map([$program, 'lint', ...$config], self::quote(...)), ' ');
-            ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, this checks every migration:\n\n  {$next}\n");
+            ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, this checks every migration:\n\n  " . self::next($program, 'lint', $options) . "\n");
+
+            return ExitCode::Failed;
+        } catch (ConnectionException|UnsupportedTargetException $error) {
+            ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, type this again:\n\n  " . self::next($program, $verb, $options) . "\n");
 
             return ExitCode::Failed;
         } catch (Throwable $error) {
@@ -102,7 +115,8 @@ final readonly class Console
         return match ($verb) {
             'make' => $this->make($policy, $operand, $options['--module'] ?? null),
             'sql' => $this->sql($policy, $options['--target'] ?? null),
-            default => $this->lint($policy),
+            'lint' => $this->lint($policy),
+            default => $this->reach($verb, $policy, $options['--connection'] ?? 'default'),
         };
     }
 
@@ -168,6 +182,33 @@ final readonly class Console
         return $lint->errors === [] ? ExitCode::Done : ExitCode::Failed;
     }
 
+    /** Watches a run that is going on, or stops it. Either finds it by its lock. */
+    private function reach(string $verb, Policy $policy, string $connection): ExitCode
+    {
+        $names = $policy->connections();
+
+        if ($names !== [] && !Arr::contains($names, $connection)) {
+            throw new InvalidCommandException('--connection= has to say one of the connections in the policy file: ' . Str::join($names, ', ') . '.');
+        }
+
+        $database = new Database($policy->connection($connection), $policy);
+        $lock = new RunLock($database, $policy);
+
+        if ($lock->isOff) {
+            ($this->err)("A run is found by its lock, and in {$database->environment} it takes none: the policy file turns Rule::OneRun off.\n");
+
+            return ExitCode::Failed;
+        }
+
+        if ($verb === 'cancel') {
+            return new RunCancel($database, $lock, $this->out, $this->err, $this->pause)->stop();
+        }
+
+        new RunWatch($database, $lock, $this->out, $this->pause)->follow();
+
+        return ExitCode::Done;
+    }
+
     /**
      * What was typed after a verb, when it is what the verb takes.
      *
@@ -225,6 +266,20 @@ final readonly class Console
         return $options;
     }
 
+    /**
+     * A command to type next, with the options that it takes of the ones typed.
+     *
+     * @param key-of<self::VERBS> $verb
+     * @param list<string>        $typed
+     */
+    private static function next(string $program, string $verb, array $typed): string
+    {
+        $takes = [...self::VERBS[$verb][1], '--config' => '<file>'];
+        $options = Arr::filter($typed, static fn (string $option): bool => Arr::hasKey($takes, Str::before($option, '=')));
+
+        return Str::join(Arr::map([$program, $verb, ...$options], self::quote(...)), ' ');
+    }
+
     /** A word of a command as it has to be typed, such as a path with a space. */
     private static function quote(string $word): string
     {
@@ -251,6 +306,6 @@ final readonly class Console
             static fn (string $verb): string => self::usage($program, $verb) . "\n    " . self::VERBS[$verb][2] . "\n\n"
         );
 
-        return Str::join($verbs) . "The policy file says where the migrations are, and for which servers. It is migrations.php in the current folder, unless --config= says another.\n";
+        return Str::join($verbs) . "The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another.\n";
     }
 }

@@ -122,6 +122,33 @@ final class DatabaseTest extends DatabaseTestCase
         }
     }
 
+    #[DataProvider('limits')]
+    public function testTheServerTakesTheLimits(Engine $engine, string $limit, string $settings): void
+    {
+        $pdo = $this->database($engine, self::policy()->lockTimeout($limit))->pdo;
+
+        // MariaDB warns of a value that it had to change.
+        $row = $pdo->query(match ($engine) {
+            Engine::MariaDB => "SELECT CONCAT_WS(' ', @@lock_wait_timeout, @@innodb_lock_wait_timeout, @@idle_transaction_timeout, @@wait_timeout, @@warning_count)",
+            Engine::PostgreSQL => "SELECT CONCAT_WS(' ', current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('idle_session_timeout'))",
+        });
+
+        $this->assertNotFalse($row);
+        $this->assertSame($settings, $row->fetchColumn());
+    }
+
+    /** @return iterable<string, array{Engine, string, string}> */
+    public static function limits(): iterable
+    {
+        yield 'some seconds, on MariaDB' => [Engine::MariaDB, '4s', '4 4 30 600 0'];
+
+        yield 'none, on MariaDB' => [Engine::MariaDB, 'none', '31536000 100000000 30 600 0'];
+
+        yield 'some seconds, on PostgreSQL' => [Engine::PostgreSQL, '4s', '4s 30s 10min'];
+
+        yield 'none, on PostgreSQL' => [Engine::PostgreSQL, 'none', '0 30s 10min'];
+    }
+
     #[DataProvider('cuts')]
     public function testMariaDbCutsAValueOnlyWhereTheRuleIsOff(string $sql, string $refusal, string $cut): void
     {

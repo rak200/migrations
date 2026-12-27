@@ -16,6 +16,9 @@ enum Rule
     /** A migration drops, renames and truncates nothing. */
     case NoDrop;
 
+    /** One run at a time: each takes a lock, and one that does not get it changes nothing. */
+    case OneRun;
+
     /** The database is the one that the {@see Connection} names, which then has to name one. */
     case RightDatabase;
 

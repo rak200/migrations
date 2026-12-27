@@ -69,6 +69,40 @@ final class PolicyTest extends TestCase
         $this->assertSame($paths, self::paths($policy));
     }
 
+    public function testAStatementWaitsTwoSecondsForALockUnlessTheProjectSaysAnother(): void
+    {
+        $policy = $this->load("->targets(pgsql: '18')->folders('a')->lockTimeoutIn('ci', '1s')->lockTimeoutIn('ci', 'none')");
+
+        $this->assertSame([2, null], [$policy->lockTimeoutFor('production')->seconds, $policy->lockTimeoutFor('ci')->seconds]);
+
+        $policy->lockTimeout('30s')->lockTimeout('10s');
+
+        $this->assertSame([10, null], [$policy->lockTimeoutFor('production')->seconds, $policy->lockTimeoutFor('ci')->seconds]);
+    }
+
+    #[DataProvider('limits')]
+    public function testItRefusesALimitThatIsNone(string $call): void
+    {
+        $this->expectException(InvalidPolicyException::class);
+        $this->expectExceptionMessageMatches("~^{$this->folder->path}/migrations\\.php, line \\d+: How long a statement waits for a lock is written in seconds, such as 10s, or as none for no limit\\. '5' is neither\\.$~D");
+
+        $this->load("->targets(pgsql: '18')->folders('a'){$call}");
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function limits(): iterable
+    {
+        yield 'for every environment' => ["->lockTimeout('5')"];
+
+        yield 'for one' => ["->lockTimeoutIn('ci', '5')"];
+    }
+
+    public function testItGivesTheNamesOfItsConnections(): void
+    {
+        $this->assertSame([], Policy::create()->connections());
+        $this->assertSame(['default', 'test'], $this->load("->targets(pgsql: '18')->folders('a')->connect('default', static fn () => 1)->connect('test', static fn () => 2)")->connections());
+    }
+
     public function testItsFoldersStartFromTheCurrentOneWithNoFile(): void
     {
         $path = $this->folder->write('20261216143000_a.php');
