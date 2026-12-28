@@ -57,8 +57,8 @@ final readonly class History
      * Makes the table, unless it is there. Only a command that writes calls it, and before a transaction,
      * which MariaDB would commit.
      *
-     * @throws HistoryException when a newer release made it, or it is a table of something else
-     * @throws PDOException     when the server refuses, such as to a user who cannot make tables
+     * @throws HistoryException when a newer release made it, it is a table of something else, or the server
+     *                          refuses to make it, such as for a user who cannot make tables
      */
     public function create(): void
     {
@@ -81,22 +81,7 @@ final readonly class History
             return [];
         }
 
-        [$started, $finished] = match ($this->database->target->engine) {
-            Engine::MariaDB => ['h.started_at', 'h.finished_at'],
-            // As text it would follow the server's DateStyle.
-            Engine::PostgreSQL => ["to_char(h.started_at, 'YYYY-MM-DD HH24:MI:SS.US')", "to_char(h.finished_at, 'YYYY-MM-DD HH24:MI:SS.US')"],
-        };
-
-        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string}> $rows */
-        $rows = $this->database->run(
-            "SELECT h.*, {$started} AS started_at, {$finished} AS finished_at FROM {$this->table->name} h WHERE h.id IN (SELECT MAX(id) FROM {$this->table->name} GROUP BY module, version)"
-        )->fetchAll(PDO::FETCH_ASSOC);
-
-        // Not by number: a row that says how an old attempt was settled is newer than the ones after it.
-        $attempts = Arr::sortBy(
-            Arr::map($rows, $this->read(...)),
-            static fn (Attempt $attempt): array => [$attempt->batch, "{$attempt->version}/{$attempt->module}"]
-        );
+        $attempts = $this->last($this->table);
 
         if ($this->table->isAlone() && Iter::any($attempts, self::madeTable(...))) {
             throw new HistoryException(
@@ -107,6 +92,54 @@ final readonly class History
         }
 
         return $attempts;
+    }
+
+    /**
+     * Why nothing says which of some migrations the database has, when this history has nothing. Null when
+     * it is as it seems, and it has none.
+     *
+     * @internal
+     *
+     * @param list<MigrationFile> $files the migrations of the project
+     *
+     * @throws PDOException when the server refuses
+     */
+    public function doubt(array $files): ?string
+    {
+        if ($this->table->hasOlderTables()) {
+            return 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already.';
+        }
+
+        // With none, it is the first run of a project beside another, such as the same one in a schema for each client.
+        if (!$this->table->hasTables()) {
+            return null;
+        }
+
+        $files = Arr::keyBy($files, Printable::name(...));
+
+        foreach ($this->table->others() as $other) {
+            try {
+                foreach ($this->last($other) as $attempt) {
+                    $file = $files[Printable::name($attempt)] ?? null;
+
+                    if ($file !== null && $attempt->isApplied() && $attempt->total > 0 && $attempt->recorded->compare($file) === null) {
+                        return "The history {$this->table->name} has nothing, and {$other->name}, in the same database, says that " . Printable::name($file)
+                            . ' ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table.';
+                    }
+                }
+            } catch (HistoryException|InvalidRecordException|PDOException) {
+                // What cannot be read of another project's stops no run of this one.
+                continue;
+            }
+        }
+
+        return null;
+    }
+
+    /** The number for a run that starts now, which is one more than that of the last. */
+    public function nextBatch(): int
+    {
+        return (int) $this->database->run("SELECT COALESCE(MAX(batch), 0) + 1 FROM {$this->table->name}")->fetchColumn();
     }
 
     /**
@@ -203,6 +236,33 @@ final readonly class History
         );
     }
 
+    /**
+     * The last attempt of each migration in one of the histories, in the order they were applied in.
+     *
+     * @return list<Attempt>
+     *
+     * @throws HistoryException when a row cannot be read
+     */
+    private function last(HistoryTable $table): array
+    {
+        [$started, $finished] = match ($this->database->target->engine) {
+            Engine::MariaDB => ['h.started_at', 'h.finished_at'],
+            // As text it would follow the server's DateStyle.
+            Engine::PostgreSQL => ["to_char(h.started_at, 'YYYY-MM-DD HH24:MI:SS.US')", "to_char(h.finished_at, 'YYYY-MM-DD HH24:MI:SS.US')"],
+        };
+
+        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string}> $rows */
+        $rows = $this->database->run(
+            "SELECT h.*, {$started} AS started_at, {$finished} AS finished_at FROM {$table->name} h WHERE h.id IN (SELECT MAX(id) FROM {$table->name} GROUP BY module, version)"
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        // Not by number: a row that says how an old attempt was settled is newer than the ones after it.
+        return Arr::sortBy(
+            Arr::map($rows, fn (array $row): Attempt => $this->read($row, $table)),
+            static fn (Attempt $attempt): array => [$attempt->batch, "{$attempt->version}/{$attempt->module}"]
+        );
+    }
+
     /** Changes the row of an attempt that is running, and no other. */
     private function update(int $attempt, string $changes, int|string|null ...$values): void
     {
@@ -218,7 +278,7 @@ final readonly class History
     }
 
     /** @param array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string} $row */
-    private function read(array $row): Attempt
+    private function read(array $row, HistoryTable $table): Attempt
     {
         $time = static fn (string $time) => Dt::parse("{$time} UTC", 'Y-m-d H:i:s.u e');
 
@@ -241,7 +301,7 @@ final readonly class History
             );
         } catch (InvalidArgumentException|ValueError $error) {
             // Someone wrote it by hand, and the message can have what they wrote.
-            throw new HistoryException("Row {$row['id']} of the history {$this->table->name} cannot be read. " . Printable::text($error->getMessage()), previous: $error);
+            throw new HistoryException("Row {$row['id']} of the history {$table->name} cannot be read. " . Printable::text($error->getMessage()), previous: $error);
         }
     }
 

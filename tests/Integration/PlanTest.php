@@ -33,7 +33,7 @@ use function array_merge;
 #[Group('database')]
 final class PlanTest extends DatabaseTestCase
 {
-    #[DataProvider('engines')]
+    #[DataProvider('sources')]
     public function testEachKindOfStepExecutes(Engine $engine, bool $recorded): void
     {
         $pdo = $this->connect($engine);
@@ -57,7 +57,7 @@ final class PlanTest extends DatabaseTestCase
     }
 
     /** @return iterable<string, array{Engine, bool}> */
-    public static function engines(): iterable
+    public static function sources(): iterable
     {
         foreach (Engine::cases() as $engine) {
             yield $engine->name => [$engine, false];

@@ -1,14 +1,14 @@
 # One run at a time
 
-A run applies migrations to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. And from another terminal, `watch` shows what the run waits for, and `cancel` stops it.
-
-No verb starts a run yet.
+A run [applies migrations](migrate.md) to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. And from another terminal, `watch` shows what the run waits for, and `cancel` stops it.
 
 ## The lock
 
-A run takes an advisory lock before it reads the [history](history.md), on the connection that runs its migrations. It tries once. A second run changes nothing, and a `BusyException` says whose the first is:
+A run takes an advisory lock before it reads the [history](history.md) for its plan, on the connection that runs its migrations. It tries once. A second run changes nothing, exits 4, and says whose the first is:
 
 > Another run is going on in db-1/app, so nothing ran. It is of deployer from 10.0.0.5, in session 61.
+
+With nothing pending a run takes no lock, and exits 0 even while another one goes on.
 
 - There is one lock for each history. Two projects in one database, each with [its own](history.md#where-it-is), can run at the same time.
 - The server frees it when the session ends, however it ends. When a runner is killed, that is at once, or when the statement that it left on the server ends.
@@ -27,19 +27,19 @@ The [policy file](policy.md#policy) says another limit, for every environment or
 ->lockTimeoutIn('production', '1s')
 ```
 
-It is in seconds. `none` is no limit, for an application in maintenance.
+It is in seconds. `none` is no limit, for an application in maintenance. For one run alone, `migrate` takes `--lock-timeout=`.
 
 A statement that gave up is tried again after 1 s, then 2 s and then 4 s, and the sessions behind it pass meanwhile. The fourth time that it gives up, it fails.
 
-- **In a transaction, the whole migration is tried again**, since all of it was undone. Outside one, only the statement is, since it did nothing.
+- **[In a transaction](migrate.md#in-a-transaction-or-not), the whole migration is tried again**, since all of it was undone. Outside one, only the statement is, since it did nothing.
 - **What took longer than 5 s is not tried again**, since all of it would be done again. So with a limit of 5 s or more there is one try.
-- **What can have left something is not tried again.** On MariaDB, the rows that a statement wrote to a table with no transactions stay, such as one with `ENGINE = Aria`. And a procedure or a block can commit a part of what it does.
+- **[What can have left something](migrate.md#what-can-leave-something) is not tried again**, such as a procedure, which can commit a part of what it does.
 
 A statement that the server ended because of a deadlock counts as one that gave up.
 
 The limit is for each wait, and not for the site. Four tries of 2 s can hold it for 8 s, and a migration in a transaction keeps the locks that it has until it ends.
 
-`LockTimeout` is a limit, with its `$seconds`, which are null for `none`. As the third argument of a [`Database`](connection.md#database), it takes the place of the policy's for one run:
+`LockTimeout` is a limit, with its `$seconds`, which are null for `none`. As the third argument of a [`Database`](connection.md#database), it does what `--lock-timeout=` does:
 
 ```php
 new Database($policy->connection(), $policy, new LockTimeout('10s'));
@@ -92,8 +92,8 @@ These classes are internal, and can change in any release:
 
 | Class | What it does |
 | --- | --- |
-| `RunLock` | takes the lock (`take()`), frees it (`release()`), and finds the run that has it (`holder()`) |
+| `RunLock` | takes the lock (`take()`), frees it (`release()`), finds the run that has it (`holder()`), and gives the `BusyException` that says whose it is (`busy()`) |
 | `Run` | what the server shows of that run: whose it is (`owner()`), its statement (`summary()`), and for how long it goes on (`time()`) |
 | `RunWatch` | what `watch` does (`follow()`) |
 | `RunCancel` | what `cancel` does (`stop()`) |
-| `Retries` | runs a statement (`statement()`) or a migration in a transaction (`transaction()`), again when it gave up (`gaveUp()`) |
+| `Retries` | runs a statement (`statement()`) or work in a transaction (`transaction()`), again when it gave up (`gaveUp()`), and says whether a failure left nothing (`leftNothing()`) or left rows (`hasLeftRows()`) |

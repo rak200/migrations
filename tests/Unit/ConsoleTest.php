@@ -14,6 +14,7 @@ use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Target;
+use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use RuntimeException;
@@ -23,6 +24,7 @@ use function chdir;
 use function getcwd;
 use function glob;
 use function rtrim;
+use function str_replace;
 use function var_export;
 
 /**
@@ -41,6 +43,9 @@ final class ConsoleTest extends TestCase
         bin/migrations lint [--config=<file>]
             Checks every migration for every server, and warns of what is risky. It exits 1 for an error.
 
+        bin/migrations migrate [--connection=<name>] [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>] [-v] [--config=<file>]
+            Applies the migrations that are pending. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.
+
         bin/migrations status [--connection=<name>] [--check] [-v] [--config=<file>]
             Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.
 
@@ -56,6 +61,9 @@ final class ConsoleTest extends TestCase
 
     /** A run that does nothing now, as the server shows it. */
     private const string IDLE = "[['session' => 61, 'user' => 'deployer', 'host' => null, 'shown' => 1, 'sql' => null, 'statement' => null, 'seconds' => '0', 'waits' => 0]]";
+
+    /** The answers that a run needs to write its history. */
+    private const string RUN = "'SELECT t.table_name' => [], 'SELECT GET_LOCK' => 1, 'INSERT INTO `app`.`migrations_history`' => 1, 'UPDATE `app`.`migrations_history`' => 1, ";
 
     private TemporaryFolder $folder;
 
@@ -232,6 +240,175 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("Migrations: 1. Warnings: 1. Errors: 0.\n", $out);
     }
 
+    public function testMigrateSaysWhatItApplies(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php');
+        $this->connections(['default' => 'throw new LogicException()', 'test' => self::database([], more: self::RUN)]);
+
+        [$code, $out, $err] = $this->type('migrate', '--connection=test');
+
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertMatchesRegularExpression('~^db-1/app, production\n\n20260101000000_a\n  Applied in \d\.\d s\.\n20260102000000_b\n  Applied in \d\.\d s\.\n\nApplied: 2\.\n$~D', $out);
+    }
+
+    public function testMigrateSaysWhenThereIsNothingToDo(): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'));
+        $gone = self::row($this->folder->migration("yield new RawSql('SELECT 2');", 'then/20260102000000_b.php'));
+        $warning = <<<'TEXT'
+            warning: These ran, and have no file here:
+
+              20260102000000_b
+
+            Either this code is older than the database, or the files are gone, and a new database would not have what they did.
+
+
+            TEXT;
+        $this->connections(['default' => self::database([$ran, $gone])]);
+
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\n{$warning}Nothing is pending.\n", ''], $this->type('migrate'));
+        // What is no SQL does not go with it, as it can be saved to a file.
+        $this->assertSame([ExitCode::Done, "-- db-1/app, production\n\n-- Nothing is pending.\n", $warning], $this->type('migrate', '--dry-run'));
+    }
+
+    public function testMigrateCanSayWhatItWouldRun(): void
+    {
+        $insert = "Rak200\\SqlBuilder\\Dml\\Insert::create()->into('a')->columns('b')->values('it\\'s')";
+        $first = $this->folder->migration("yield new RawSql(['SELECT 1', 'SELECT 2']); yield {$insert};", 'migrations/20260101000000_a.php')->path;
+        $second = $this->folder->migration("yield {$insert};", 'migrations/20260102000000_b.php')->path;
+        $this->connections(['default' => self::database([], more: "'SELECT t.table_name' => [], 'SELECT GET_LOCK' => new PDOException('It took the lock.'), ")]);
+
+        $this->assertSame([ExitCode::Done, <<<SQL
+            -- db-1/app, production
+
+            -- {$first}, outside a transaction
+            SELECT 1;
+            SELECT 2;
+            INSERT INTO `a` (`b`) VALUES ('it''s');
+
+            -- {$second}, in a transaction
+            INSERT INTO `a` (`b`) VALUES ('it''s');
+
+            -- Pending: 2. Nothing ran.
+
+            SQL, ''], $this->type('migrate', '--dry-run'));
+    }
+
+    #[TestWith(['lock_wait_timeout = 2, innodb_lock_wait_timeout = 2,'])]
+    #[TestWith(['lock_wait_timeout = 7, innodb_lock_wait_timeout = 7,', '--lock-timeout=7s'])]
+    #[TestWith(['lock_wait_timeout = 31536000, innodb_lock_wait_timeout = 100000000,', '--lock-timeout=none'])]
+    public function testMigrateWaitsForALockAsLongAsItIsTold(string $limits, string ...$typed): void
+    {
+        $this->folder->mkdir('migrations');
+        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([]))]);
+
+        $this->assertSame(ExitCode::Done, $this->type('migrate', ...$typed)[0]);
+
+        $server = $GLOBALS['server'] ?? null;
+        unset($GLOBALS['server']);
+        $this->assertInstanceOf(FakePdo::class, $server);
+        $this->assertStringContainsString($limits, $server->ran[2][0]);
+    }
+
+    public function testMigrateTakesTheLateOnesThatAreNamed(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $late = $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php')->path;
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 3');", 'migrations/20260103000000_c.php'));
+        $this->connections(['default' => self::database([$ran], more: self::RUN)]);
+
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", <<<TEXT
+            No migration runs:
+
+            {$late} is late: 20260103000000_c ran already, and has a later version. If it ran on no database yet, give its file a version of now. If it can run after that one, migrate takes --allow-out-of-order=20260102000000.
+
+            When it is corrected, type this again:
+
+              bin/migrations migrate --allow-out-of-order=20260101000000,20270101000000 -v
+
+            TEXT], $this->type('migrate', '--allow-out-of-order=20260101000000,20270101000000', '-v'));
+
+        $this->assertSame([ExitCode::Done, ''], [($typed = $this->type('migrate', '--allow-out-of-order=20260101000000,20260102000000'))[0], $typed[2]]);
+    }
+
+    #[TestWith(['--lock-timeout=1m', "How long a statement waits for a lock is written in seconds, such as 10s, or as none for no limit. '1m' is neither."])]
+    #[TestWith(['--allow-out-of-order=20260101000000,b', "A version is a UTC time in 14 digits, such as 20261216143000; 'b' is not."])]
+    #[TestWith(['--allow-out-of-order=20260101000000,', "A version is a UTC time in 14 digits, such as 20261216143000; '' is not."])]
+    public function testMigrateSaysWhatItCannotTake(string $typed, string $message): void
+    {
+        $this->connections(['default' => 'throw new LogicException("It connected.")']);
+
+        $this->assertSame([ExitCode::Usage, '', <<<TEXT
+            {$message}
+
+              bin/migrations migrate [--connection=<name>] [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>] [-v] [--config=<file>]
+
+            TEXT], $this->type('migrate', $typed));
+    }
+
+    #[TestWith(['migrate', "db-1/app, production\n\n"])]
+    #[TestWith(['migrate', '', '--dry-run'])]
+    public function testMigrateEndsAtOnceWhenARunIsGoingOn(string $verb, string $said, string ...$typed): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->connections(['test' => self::database([], self::IDLE, more: "'SELECT GET_LOCK' => 0, ")]);
+
+        $this->assertSame([ExitCode::Busy, $said, <<<'TEXT'
+            Another run is going on in db-1/app, so nothing ran. It is of deployer, in session 61.
+
+            This says when the run ends:
+
+              bin/migrations watch --connection=test
+
+            TEXT], $this->type($verb, '--connection=test', '--lock-timeout=none', ...$typed));
+    }
+
+    /**
+     * @param string $steps the statements of the migration
+     * @param string $error what one of them ends in
+     * @param string $said  what it says of that
+     * @param string $next  what it says to type
+     */
+    #[DataProvider('failures')]
+    public function testMigrateSaysWhatIsLeftOfAMigrationThatFailed(string $steps, string $error, string $said, string $next, ExitCode $code): void
+    {
+        $path = $this->folder->migration("yield new RawSql([{$steps}]);", 'migrations/20260101000000_a.php')->path;
+        $this->connections(['test' => self::database([], more: "'ALTER TABLE b' => {$error}, " . self::RUN)]);
+
+        [$ended, , $err] = $this->type('migrate', '--connection=test', '--allow-out-of-order=20260101000000');
+
+        $this->assertSame([$code, "{$path}, {$said}\n\n  ALTER TABLE b FORCE\n\nIt failed.\n\n{$next}\n"], [$ended, $err]);
+        $this->assertSame($code === ExitCode::Busy ? [1000000, 2000000, 4000000] : [], $this->pauses);
+    }
+
+    /** @return iterable<string, array{string, string, string, string, ExitCode}> */
+    public static function failures(): iterable
+    {
+        $undone = 'step 1: It failed, and nothing of the migration is left.';
+        $again = 'bin/migrations migrate --connection=test --allow-out-of-order=20260101000000';
+
+        yield 'nothing' => ["'ALTER TABLE b FORCE'", "FakePdo::error('42S02', 1146)", $undone, "When it is corrected, type this again:\n\n  {$again}", ExitCode::Failed];
+
+        yield 'nothing, since another session had a lock' => ["'ALTER TABLE b FORCE'", "FakePdo::error('HY000', 1205)", $undone, "Another session has a lock that it needs. When that one ends, type this again:\n\n  {$again}", ExitCode::Busy];
+
+        $halfway = 'step 1: It failed, and a part of the migration is there, or can be. Before this statement, 1 of 2 ran. Until someone settles it, no migration runs.';
+        $status = "This says what the history has of it:\n\n  bin/migrations status --connection=test";
+
+        yield 'a part' => ["'SELECT 1', 'ALTER TABLE b FORCE'", "FakePdo::error('42S02', 1146)", $halfway, $status, ExitCode::Failed];
+    }
+
+    public function testALockThatEndedAMigrationHalfwayIsNoReasonToTypeItAgain(): void
+    {
+        $this->folder->migration("yield new RawSql(['SELECT 1', 'ALTER TABLE b FORCE']);", 'migrations/20260101000000_a.php');
+        $this->connections(['default' => self::database([], more: "'ALTER TABLE b' => FakePdo::error('HY000', 1205), " . self::RUN)]);
+
+        [$code, , $err] = $this->type('migrate');
+
+        $this->assertSame([ExitCode::Failed, [1000000, 2000000, 4000000]], [$code, $this->pauses]);
+        $this->assertStringEndsWith("\n\nThis says what the history has of it:\n\n  bin/migrations status\n", $err);
+    }
+
     public function testStatusSaysWhereEachMigrationStands(): void
     {
         $ran = [
@@ -349,6 +526,7 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("\n\nWhen it is corrected, type this again:\n\n  bin/migrations status --check\n", $err);
     }
 
+    #[TestWith(['migrate'])]
     #[TestWith(['status'])]
     #[TestWith(['watch'])]
     #[TestWith(['cancel'])]
@@ -406,6 +584,7 @@ final class ConsoleTest extends TestCase
         $this->assertCount(100, $this->pauses);
     }
 
+    #[TestWith(['migrate', ' [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>]'])]
     #[TestWith(['status', ' [--check]'])]
     #[TestWith(['watch', ''])]
     #[TestWith(['cancel', '', '--connection=production'])]
@@ -635,15 +814,18 @@ final class ConsoleTest extends TestCase
     }
 
     /**
-     * The code of a connection to a database with a history.
+     * The code of a connection to a database, with a history when something ran.
      *
      * @param list<array<string, null|int|string>> $rows
+     * @param string                               $more the code of other answers, which come first
      */
-    private static function database(array $rows, string $runs = '[]', string $comment = 'rak200/migrations, format 1'): string
+    private static function database(array $rows, string $runs = '[]', string $comment = 'rak200/migrations, format 1', string $more = ''): string
     {
+        // With no attempt there is no table yet, and the database is empty.
+        [$comment, $tables] = $rows === [] ? ['false', 0] : ["'{$comment}'", 1];
         $rows = var_export($rows, true);
 
-        return "new Connection(new FakePdo('mysql', '12.3.4-MariaDB', ['SELECT CONCAT' => 'db-1/app', 'SELECT l.' => {$runs}, 'SELECT table_comment' => '{$comment}', 'SELECT EXISTS' => 1, 'SELECT h.*' => {$rows}]), 'production', 'db-1/app')";
+        return "new Connection(new FakePdo('mysql', '12.3.4-MariaDB', [{$more}'SELECT CONCAT' => 'db-1/app', 'SELECT l.' => {$runs}, 'SELECT table_comment' => {$comment}, 'SELECT EXISTS' => {$tables}, 'SELECT h.*' => {$rows}]), 'production', 'db-1/app')";
     }
 
     /**

@@ -92,14 +92,6 @@ final class HistoryTest extends DatabaseTestCase
         }], $this->tables($engine));
     }
 
-    /** @return iterable<string, array{Engine}> */
-    public static function engines(): iterable
-    {
-        foreach (Engine::cases() as $engine) {
-            yield $engine->name => [$engine];
-        }
-    }
-
     #[DataProvider('engines')]
     public function testWhatRanComesBackAsItWas(Engine $engine): void
     {
@@ -356,7 +348,7 @@ final class HistoryTest extends DatabaseTestCase
             $history->finish($id, 2, 5);
 
             $this->assertSame([$type], self::all($database->pdo, "SELECT column_type FROM information_schema.columns WHERE table_schema = 'migrations_shop' AND table_name = 'plans'", PDO::FETCH_COLUMN));
-            $this->assertSame($uuid, $database->execute(Select::create()->select(Expr::uuidColumn('id'))->from('plans')->prepare($database->target->dialect))->fetchColumn());
+            $this->assertSame($uuid, $database->run(Select::create()->select(Expr::uuidColumn('id'))->from('plans')->prepare($database->target->dialect)->sql)->fetchColumn());
             $this->assertNull($history->attempts()[0]->recorded->compare($file));
 
             // A database made from now on would have the other type, and this one stays as it is.
@@ -385,8 +377,8 @@ final class HistoryTest extends DatabaseTestCase
         try {
             $history->create();
             $this->fail('It made a schema with no right to.');
-        } catch (PDOException $error) {
-            $this->assertSame('42501', $error->getCode());
+        } catch (HistoryException $error) {
+            $this->assertStringStartsWith('The history "migrations"."history" cannot be made, and without it nothing runs. The server says: SQLSTATE[42501]', $error->getMessage());
         }
 
         $administrator->exec('CREATE SCHEMA migrations AUTHORIZATION ' . self::USER);

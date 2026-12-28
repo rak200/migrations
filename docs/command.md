@@ -1,19 +1,18 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last three use a database:
+`vendor/bin/migrations` takes a verb. Only the last four use a database:
 
 | Verb | What it does |
 | --- | --- |
 | [`make <name>`](#make) | writes a new migration, and prints its path |
 | [`sql`](#sql) | prints the SQL of every migration, for one of the servers |
 | [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
+| [`migrate`](#migrate) | applies the migrations that are pending |
 | [`status`](#status) | says which migrations a database has, and which are pending |
 | [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
 | [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
 It reads the project's [policy file](policy.md): `migrations.php` in the current folder, or the one that `--config=` names. `--help` shows what each verb takes.
-
-No verb runs a migration yet.
 
 ## `make`
 
@@ -50,11 +49,23 @@ It finds what [the plan refuses](plan.md#what-it-refuses) in every migration, on
 
 | Warning | On | Why |
 | --- | --- | --- |
-| more than one statement outside a transaction | MariaDB | each change to a table commits by itself. When a statement fails, the ones before it stay, and the migration is half applied |
+| more than one statement [outside a transaction](migrate.md#in-a-transaction-or-not) | MariaDB, where a change to a table commits by itself, and both for a `NonTransactionalMigration` | when a statement fails, the ones before it stay, and the migration is half applied |
 | rows written after a change to a table | PostgreSQL | the table stays locked until the migration ends, so the site waits for the rows too |
 | a new column that takes no `NULL` and has no default, in a table that is there | both | during a deploy the previous version of the code is still running, and does not fill it |
 
 The first two go away with one migration for each change, and one for the rows.
+
+## `migrate`
+
+```
+vendor/bin/migrations migrate --connection=production
+```
+
+It applies what is pending, and stops at the first migration that fails. [What it does](migrate.md) has a page of its own: what it looks at before anything runs, what a failure leaves, and what to do then.
+
+With `--dry-run`, it prints the SQL of what is pending, and runs nothing. Unlike [`sql`](#sql), that is only what the database does not have yet, written for its very version.
+
+`--connection=` and `-v` are as in [`status`](#status), and [its other options](migrate.md#its-options) are for a wait and for a late migration.
 
 ## `status`
 
@@ -101,6 +112,7 @@ What the verbs do is in classes, for a project that already has a console:
 | --- | --- |
 | [`Folders::create()`](migrations.md#folders) | writes a new migration |
 | [`Plan`](plan.md) | holds the statements that `sql` prints |
+| [`Runner`](migrate.md#runner) | applies what is pending |
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
 | `Console` | runs the whole command, with `run()` |

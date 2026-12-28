@@ -9,12 +9,14 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\NonTransactionalMigration;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\PlannedStep;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
 use function array_map;
 
@@ -96,6 +98,40 @@ final class PlannedMigrationTest extends TestCase
         yield 'raw SQL' => [false, "yield {$rows}; yield new RawSql('SELECT 1', 'SELECT 1');"];
 
         yield 'a builder of a table' => [false, "yield Table::alter('users')->dropIndex('a'); yield {$rows};"];
+    }
+
+    public function testOneThatAsksForItRunsOutsideATransactionOnBoth(): void
+    {
+        $file = $this->folder->migration("yield Update::create()->table('users')->set('a', 1);", interface: NonTransactionalMigration::class);
+
+        $this->assertFalse(new PlannedMigration($file, self::target())->inTransaction);
+        $this->assertFalse(new PlannedMigration($file, new Target(new PostgresDialect('18')))->inTransaction);
+    }
+
+    public function testOnMariaDbATableWithNoTransactionsKeepsItOutsideOne(): void
+    {
+        $file = $this->folder->migration("yield Update::create()->table('users')->set('a', 1); yield Update::create()->table('Logs')->set('a', 1);");
+
+        $this->assertTrue(new PlannedMigration($file, self::target(), ['log', 'tables'])->inTransaction);
+        $this->assertFalse(new PlannedMigration($file, self::target(), ['log', 'logs'])->inTransaction);
+        // PostgreSQL has none, and there it would change nothing.
+        $this->assertTrue(new PlannedMigration($file, new Target(new PostgresDialect('18')), ['logs'])->inTransaction);
+    }
+
+    public function testItGivesEveryStatementOfItsSteps(): void
+    {
+        $migration = new PlannedMigration($this->folder->migration("yield new RawSql(['SELECT 1', 'SELECT 2']); yield new RawSql(mariadb: [], pgsql: 'SELECT 0'); yield new RawSql('SELECT 3');"), self::target());
+
+        $this->assertSame(['SELECT 1', 'SELECT 2', 'SELECT 3'], array_map(static fn (PreparedStatement $statement): string => $statement->sql, $migration->statements()));
+    }
+
+    public function testItSaysWhetherItsSqlHasAName(): void
+    {
+        $migration = new PlannedMigration($this->folder->migration("yield new RawSql('SELECT * FROM plans'); yield new RawSql('SELECT * FROM logs');"), self::target());
+
+        $this->assertSame([true, true, false, false], [$migration->mentions(['logs']), $migration->mentions(['users', 'plans']), $migration->mentions(['users']), $migration->mentions([])]);
+        // Two statements make no word together.
+        $this->assertFalse($migration->mentions(['plansSELECT']));
     }
 
     #[DataProvider('refusals')]

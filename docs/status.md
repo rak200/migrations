@@ -21,7 +21,7 @@ The time is when the last attempt of the migration began.
 | --- | --- | --- |
 | `applied` | it ran, and its file gives the same SQL | no |
 | `pending` | it has not run, or what it did was undone. One that failed and left nothing is pending too, and its line says so | only when [the plan refuses it](plan.md#what-it-refuses) |
-| `late` | it is pending, and one with a later version ran before it, in any module | yes |
+| `late` | it is pending, and one with a later version ran before it, in any module | yes, unless [the run is told to take it](migrate.md#a-late-migration) |
 | `renamed` | it is pending, and its SQL is that of one that ran and has no file any more. Under another name it would run again | yes |
 | `edited` | it ran, and its file was edited since and gives [other SQL](changes.md) | yes |
 | `changed` | it ran, and gives other SQL now, though nobody edited its file | yes |
@@ -37,6 +37,8 @@ One more thing stops a run: **a database that has tables, and no history of what
 - the tables of an extension of PostgreSQL, such as PostGIS;
 - on MariaDB, the tables in other databases of the server;
 - all of them, when another project has a history of its own in the database, since they can be of that one.
+
+But when that other history has one of these migrations, with the same SQL, and there are tables where a new one would go, it can be the history of this very project, from before its policy [gave it another place](history.md#where-it-is). All of them would run again, so that stops a run too. The same project in a schema for each client, on PostgreSQL, is no such case: the schema of a new client has no table yet.
 
 ## In a pipeline
 
@@ -56,7 +58,7 @@ While a run goes on and nothing that this code has is left to run, it is 0. With
 ```php
 use Rak200\Migrations\Status;
 
-$status = Status::of($database, $policy); // the Database, and the Policy it was made with
+$status = Status::of($database, $policy); // the Database, and the Policy it was made with. Then the late ones that may run
 
 foreach ($status->migrations as $migration) {
     echo "{$migration}\n"; // applied  2026-12-16 14:41 UTC  20261216143000_create_plans
@@ -69,6 +71,8 @@ foreach ($status->migrations as $migration) {
 | `$errors` | what would stop a run, a sentence or more for each |
 | `$warnings` | what is not as it should be, and stops none |
 | `$isBusy` | whether a run is going on |
+| `pending()` | the [`MigrationFile`](migrations.md#migrationfile) of each one that has not run, in the order they would |
+| `isDone()` | whether nothing that this code has is left to run, and nothing is wrong |
 
 The constructor compares files and attempts that come from somewhere else, such as a test, and asks no server.
 

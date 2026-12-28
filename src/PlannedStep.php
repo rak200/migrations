@@ -20,6 +20,12 @@ use function get_debug_type;
  */
 final readonly class PlannedStep
 {
+    /** What opens or ends a transaction on MariaDB. `BEGIN NOT ATOMIC` starts a block, and ends none. */
+    private const string MARIADB_TRANSACTION = '~^ ?(?:BEGIN(?! NOT\b)|START TRANSACTION|COMMIT|ROLLBACK(?! (?:WORK )?TO\b)|XA|SET .*(?<![\w@])(?:@@(?:\w+\.)?)?autocommit)\b~i';
+
+    /** The same on PostgreSQL, where `END` and `ABORT` are other names for `COMMIT` and `ROLLBACK`. */
+    private const string POSTGRESQL_TRANSACTION = '~^ ?(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK(?! (?:(?:WORK|TRANSACTION) )?TO\b)|ABORT|PREPARE TRANSACTION)\b~i';
+
     /** The step, as the migration gave it. */
     public RawSql|Statement $source;
 
@@ -69,10 +75,19 @@ final readonly class PlannedStep
     /** @return list<PreparedStatement> */
     private static function raw(RawSql $source, Target $target): array
     {
-        return Arr::map(
-            $source->statements($target->engine),
-            static fn (string $sql): PreparedStatement => self::statement(new PdoText($sql, $target->engine), $target)
-        );
+        return Arr::map($source->statements($target->engine), static function (string $sql) use ($target): PreparedStatement {
+            $text = DropGuard::outline($sql, $target->engine);
+
+            if (Regex::matches($target->engine === Engine::MariaDB ? self::MARIADB_TRANSACTION : self::POSTGRESQL_TRANSACTION, $text)) {
+                throw new InvalidMigrationException('It opens or ends a transaction, and the run does that itself, with its history. Leave it out.');
+            }
+
+            if ($target->engine === Engine::MariaDB && Regex::matches('~^ ?LOCK TABLES?\b~i', $text)) {
+                throw new InvalidMigrationException('With LOCK TABLES, MariaDB lets a session use no other table than the ones it locks, and the run writes to its history. Leave it out.');
+            }
+
+            return self::statement(new PdoText($sql, $target->engine), $target);
+        });
     }
 
     /** A builder that binds its values: the ones that read and write rows. */

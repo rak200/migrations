@@ -4,10 +4,19 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Unit;
 
+use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Attempt;
+use Rak200\Migrations\Direction;
+use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\Printable;
+use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\State;
+use Rak200\Migrations\Target;
+use Rak200\Migrations\Version;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 
 /**
  * @internal
@@ -45,5 +54,20 @@ final class PrintableTest extends TestCase
     {
         $this->assertSame('caf\xE9\u{D}\u{A}\u{9}b', Printable::line("caf\xE9\r\n\tb"));
         $this->assertSame('é \u{1B}[2K\u{A}\u{A}b', Printable::line("é \x1B[2K\n\nb"));
+    }
+
+    public function testAMigrationIsNamedByItsModuleItsVersionAndItsName(): void
+    {
+        $this->assertSame('20260101000000_add_plans', Printable::name(new MigrationFile('/app/migrations/20260101000000_add_plans.php')));
+        $this->assertSame('blog/20260101000000_add_plans', Printable::name(new MigrationFile('/app/blog/20260101000000_add_plans.php', 'blog')));
+    }
+
+    /** Its name comes from the history, where anyone can write one. */
+    public function testAnAttemptIsNamedOnOneLine(): void
+    {
+        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3')), '', '', '');
+        $attempt = new Attempt(1, "blog\n", new Version('20260101000000'), "a\x1B[2K", Direction::Up, State::Done, 1, $recorded, null, 1, 1, null, new DateTimeImmutable(), null);
+
+        $this->assertSame('blog\u{A}/20260101000000_a\u{1B}[2K', Printable::name($attempt));
     }
 }

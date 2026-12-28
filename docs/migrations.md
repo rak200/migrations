@@ -19,9 +19,11 @@ return new class implements Migration {
 };
 ```
 
-- `up()` runs nothing and receives no connection. The steps are rendered for the engine in `$dialect`.
+- `up()` runs nothing and receives no connection. The steps are rendered for the engine in `$dialect`, and [`migrate`](migrate.md) runs them.
 - It has to give the same steps every time it is called, for years: it is rendered again after it ran, to [notice a change](changes.md). So it uses no date of today, no random value, and no class of the application, which can change.
 - It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
+
+It runs in a transaction where the server can undo it. One for a statement that PostgreSQL refuses in a transaction, such as `VACUUM`, implements [`NonTransactionalMigration`](migrate.md#nontransactionalmigration) in the place of `Migration`.
 
 The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. [`make`](command.md#make) writes one. It is included again each time the migration is needed, so it holds no class with a name of its own.
 
@@ -44,6 +46,7 @@ yield new RawSql(
 - An engine takes one statement or a list of them. Each string holds one statement, and the server refuses two.
 - An empty list, `[]`, says that an engine has nothing to run. An engine left out is refused.
 - PostgreSQL's `?` operator is written `??`, as PDO asks, but for inside quotes and `$$ … $$`. No value is bound to raw SQL.
+- It opens and ends no transaction, since the run does that itself, and on MariaDB it locks no tables. The plan [refuses both](plan.md#what-it-refuses).
 
 A string by itself is not a step. `statements(Engine $engine)` gives the list for one engine.
 

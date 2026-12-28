@@ -1,8 +1,6 @@
 # The history
 
-What ran on a database is in a table of that database: which migrations, by which SQL, what undoes them, and how each attempt ended. The runner reads it to know what is left to run, and nobody has to write to it.
-
-Nothing writes it yet: that comes with the runner.
+What ran on a database is in a table of that database: which migrations, by which SQL, what undoes them, and how each attempt ended. [`migrate`](migrate.md) reads it to know what is left to run, and writes it. Nobody else has to.
 
 ## Where it is
 
@@ -19,6 +17,8 @@ There, a backup or a copy of the database takes its history along. The first com
 - **For a project whose migrations have a database user of their own**, `history(ownDatabase: true)` puts it in another database on MariaDB, named after the application's: `app_migrations` for `app`. The user of the site can then neither read nor change it. A backup has to cover both databases, and to restore both.
 
 On PostgreSQL a schema is enough for that: a user has no right to one that another user made.
+
+Choose it before the first migration runs. Changed later, the new place has nothing, and the first migrations would run again. A run that finds [another history of the database](status.md#where-a-migration-stands) with the same migrations is refused, and to move the table is up to you.
 
 ### What the user of the migrations needs
 
@@ -46,7 +46,7 @@ One row for each attempt to apply a migration, or to undo it. A row changes whil
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
-| `down_sql` | what undoes it, in the same form, or `NULL`. In a row that undoes it, both are as they were when it was applied |
+| `down_sql` | what undoes it, in the same form, or `NULL`, as it is in every row for now. In a row that undoes it, both are as they were when it was applied |
 | `touched` | `NULL`, for a later release |
 | `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
 | `statements_total`, `statements_done` | how many statements it has, and how many of them ran |
@@ -54,7 +54,7 @@ One row for each attempt to apply a migration, or to undo it. A row changes whil
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |
 | `db_user`, `os_user`, `host` | the user of the database, the one of the system, and the machine |
 | `code_version` | the version of the project's code, when the policy has a [`codeVersion()`](policy.md#policy) |
-| `flags` | what the run was given that changes what it may do, such as a rule that is off, as a JSON list |
+| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take |
 
 The message of an error is not there, since it can have the values of a row in it. The values that a migration writes are, so customers' data and passwords do not belong in one.
 
@@ -76,6 +76,7 @@ foreach ($history->attempts() as $attempt) {
 | --- | --- |
 | `attempts()` | gives the last attempt of each migration, in the order they were applied in. With no table there is none |
 | `create()` | makes the table, unless it is there. On MariaDB that commits a transaction that is open |
+| `nextBatch()` | gives the number for a new run, one more than that of the last |
 | `start($migration, $direction, $batch, $recorded, $downSql, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What it runs is a [`RecordedMigration`](changes.md#recordedmigration) |
 | `advance($attempt, $done)` | says how many of its statements ran, each time that one more did |
 | `finish($attempt, $done, $milliseconds, $error, $stopped)` | ends it: done, or failed when there is an error, of which it keeps the code alone. `$stopped` says that a part of what failed is there, or can be |
@@ -103,8 +104,9 @@ Each of these is a `HistoryException`, and nothing runs:
 - **A history that a newer release made.** The comment of the table has the version of its format: `rak200/migrations, format 1`.
 - **A table with that name that is not a history.** `history()` takes another name. A dump made with `pg_dump --no-comments` loses the comment, and then the history is refused too, until the comment is back.
 - **A row that cannot be read**, such as one that somebody wrote by hand.
+- **A history that cannot be made**, such as by a user who cannot make tables. The message has what the server says.
 - **A history that says migrations made tables, over a database that has none.** The database was created again, or its `public` schema was dropped, and the history stayed. Nothing would then be left to run, with every table missing. If the database is meant to be empty, the message has the line that removes the history, and the next run starts from the first migration.
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`) and whether it has some that no history tells of (`hasOlderTables()`), and `Printable`, whose `text()` and `line()` write those codes. So is `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()` and `name()` write those codes. So are `doubt()`, of a `History`, which says why an empty one can be wrong, and `run()`, of a [`Database`](connection.md#database).

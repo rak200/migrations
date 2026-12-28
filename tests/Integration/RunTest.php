@@ -11,7 +11,6 @@ use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Rak200\Migrations\Connection;
-use Rak200\Migrations\Console;
 use Rak200\Migrations\Database;
 use Rak200\Migrations\Engine;
 use Rak200\Migrations\Exception\BusyException;
@@ -22,22 +21,13 @@ use Rak200\Migrations\Retries;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\RunLock;
 use Rak200\Migrations\RunWatch;
-use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\Migrations\Tests\Fixtures\RunningCommand;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
-use function array_values;
+use function array_map;
 use function count;
-use function fclose;
-use function fgets;
-use function getenv;
-use function is_resource;
-use function preg_replace;
-use function proc_close;
-use function proc_open;
-use function proc_terminate;
 use function str_contains;
 use function str_replace;
-use function stream_get_contents;
 use function usleep;
 
 /**
@@ -47,60 +37,17 @@ use function usleep;
  */
 #[CoversNothing] // it proves what the servers do; which statements they are asked is the unit suite's
 #[Group('database')]
-final class RunTest extends DatabaseTestCase
+final class RunTest extends CommandTestCase
 {
-    /** The database that a test makes. */
-    private const string DATABASE = 'migrations_runs';
-
-    /** The user of the runs, who has every right on that database, and no other. */
-    private const string USER = 'migrations_runner';
-
-    /** Another user, with no right on it. */
-    private const string OTHER = 'migrations_other';
-
     private const string ADD = 'ALTER TABLE plans ADD COLUMN name VARCHAR(20)';
 
-    private const string AGAIN = "Another session has a lock that it needs, so it gave up. It tries again in 1 s.\n";
+    /** The step of a migration that does it. */
+    private const string RAW = "yield new RawSql('" . self::ADD . "', '" . self::ADD . "');";
 
-    /** The engine of the test, once it made the database there. */
-    private ?Engine $engine = null;
+    private const string AGAIN = "  Another session has a lock that it needs, so it gave up. It tries again in 1 s.\n";
 
-    /** @var list<resource> the processes that a test started */
-    private array $processes = [];
-
-    /** @var list<resource> what each of them reads, since one that waits for it would end if it were closed */
-    private array $inputs = [];
-
-    private TemporaryFolder $folder;
-
-    protected function setUp(): void
-    {
-        $this->folder = new TemporaryFolder();
-    }
-
-    protected function tearDown(): void
-    {
-        foreach ($this->processes as $index => $process) {
-            proc_terminate($process, 9);
-            fclose($this->inputs[$index]);
-            proc_close($process);
-        }
-
-        $this->folder->remove();
-
-        if ($this->engine !== null) {
-            $administrator = $this->administrator($this->engine);
-
-            // The test can still have connections, and a runner that was killed leaves its statement.
-            if ($this->engine === Engine::MariaDB) {
-                $administrator->exec('KILL USER ' . self::USER);
-                $administrator->exec('KILL USER ' . self::OTHER);
-            }
-
-            $administrator->exec('DROP DATABASE IF EXISTS ' . self::DATABASE . ($this->engine === Engine::PostgreSQL ? ' WITH (FORCE)' : ''));
-            $administrator->exec('DROP USER IF EXISTS ' . self::USER . ', ' . self::OTHER);
-        }
-    }
+    /** What a run says when it applied its one migration. */
+    private const string DONE = "  Applied in N s.\n\nApplied: 1.\n";
 
     #[DataProvider('engines')]
     public function testThereIsOneRunAtATime(Engine $engine): void
@@ -131,7 +78,7 @@ final class RunTest extends DatabaseTestCase
             $this->fail('There were two.');
         } catch (BusyException $error) {
             $this->assertMatchesRegularExpression(
-                '~^Another run is going on in \S+/migrations_runs, so nothing ran\. It is of migrations_runner( from [^:\s]+)?, in session \d+\.$~D',
+                '~^Another run is going on in \S+/migrations_app, so nothing ran\. It is of migrations_user( from [^:\s]+)?, in session \d+\.$~D',
                 $error->getMessage()
             );
         }
@@ -143,27 +90,23 @@ final class RunTest extends DatabaseTestCase
         $this->assertNull($first->holder());
     }
 
-    /** @return iterable<string, array{Engine}> */
-    public static function engines(): iterable
-    {
-        foreach (Engine::cases() as $engine) {
-            yield $engine->name => [$engine];
-        }
-    }
-
     #[DataProvider('engines')]
     public function testTheLockIsFreeAfterItsRunnerDies(Engine $engine): void
     {
         $this->make($engine);
+        $report = $this->read($engine);
+        $runner = $this->begin(self::RAW, '1s');
         [$lock] = $this->lock($engine);
-        [$runner] = $this->runner($engine);
-        $this->assertNotNull($lock->holder());
+        // Between two tries, when the server has nothing to do for it.
+        $this->assertSame(self::AGAIN, $runner->line());
+        $this->assertSame([true, null], [$lock->holder()?->isShown, $lock->holder()?->sql]);
 
-        proc_terminate($runner, 9);
+        $runner->kill();
 
         $this->assertTrue(self::soon(static fn (): bool => $lock->holder() === null));
         $lock->take();
         $this->assertNotNull($lock->holder());
+        $report->commit();
     }
 
     #[DataProvider('engines')]
@@ -221,11 +164,11 @@ final class RunTest extends DatabaseTestCase
 
         // It sleeps until the other session waits for its row. PostgreSQL ends the last one that waits, a second later.
         $sleep = $engine === Engine::MariaDB ? 'SLEEP(0.5)' : 'pg_sleep(1.8)';
-        [, $out] = $this->runner($engine, <<<PHP
-            \$set = static fn (int \$id, int \$price) => Rak200\\SqlBuilder\\Dml\\Update::create()->table('plans')->set('price', \$price)->where(Rak200\\SqlBuilder\\Common\\Expr::eq('id', \$id));
+        $runner = $this->begin(<<<PHP
+            \$set = static fn (int \$id, int \$price) => Update::create()->table('plans')->set('price', \$price)->where(Expr::eq('id', \$id));
 
             yield \$set(1, 11);
-            yield Rak200\\SqlBuilder\\Dml\\Select::create()->select(Rak200\\SqlBuilder\\Common\\Expr::raw('{$sleep}'));
+            yield Select::create()->select(Expr::raw('{$sleep}'));
             yield \$set(2, 22);
             PHP, '9s');
         [$lock] = $this->lock($engine);
@@ -234,16 +177,16 @@ final class RunTest extends DatabaseTestCase
         $other->exec('UPDATE plans SET price = 0 WHERE id = 1');
         $other->commit();
 
-        $this->assertSame(self::AGAIN . "It is done.\n", stream_get_contents($out));
+        $this->assertSame([0, self::AGAIN . self::DONE, ''], $this->end($runner));
         $this->assertSame(['1: 11', '2: 22', '3: 19'], $this->rows());
     }
 
     #[DataProvider('left')]
-    public function testWhatCanHaveLeftSomethingIsNotTriedAgain(bool $inTransaction, string $sql, string $left): void
+    public function testWhatCanHaveLeftSomethingIsNotTriedAgain(bool $inTransaction, string $storage, string $sql, string $left): void
     {
         $this->make(Engine::MariaDB);
         $other = $this->connect(Engine::MariaDB, self::DATABASE, self::USER);
-        $other->exec('CREATE TABLE copies (id INT, price INT) ENGINE = Aria');
+        $other->exec("CREATE TABLE copies (id INT, price INT) ENGINE = {$storage}");
         $other->exec('CREATE PROCEDURE copy_twice() BEGIN INSERT INTO plans VALUES (4, 40); COMMIT; UPDATE plans SET price = 0 WHERE id = 3; END');
         $other->beginTransaction();
         $other->exec('UPDATE plans SET price = 31 WHERE id = 3');
@@ -264,18 +207,210 @@ final class RunTest extends DatabaseTestCase
             $this->assertSame([1205, 0], [$error->errorInfo[1] ?? null, $pauses]);
         }
 
+        // The runner asks it again, for the history.
+        $this->assertSame([false, $sql === 'CALL copy_twice()'], [$retries->leftNothing($statement), !$retries->hasLeftRows()]);
         $other->commit();
         $this->assertSame([$left], self::values($other, "SELECT CONCAT((SELECT COUNT(*) FROM copies), ' ', (SELECT COUNT(*) FROM plans))"));
     }
 
-    /** @return iterable<string, array{bool, string, string}> */
+    /** @return iterable<string, array{bool, string, string, string}> */
     public static function left(): iterable
     {
-        yield 'rows in a table with no transactions' => [false, 'INSERT INTO copies SELECT * FROM plans', '2 3'];
+        foreach (['Aria', 'MyISAM', 'MEMORY'] as $storage) {
+            yield "rows in {$storage}" => [false, $storage, 'INSERT INTO copies SELECT * FROM plans', '2 3'];
 
-        yield 'the same, in a transaction' => [true, 'INSERT INTO copies SELECT * FROM plans', '2 3'];
+            yield "the same, in a transaction, in {$storage}" => [true, $storage, 'INSERT INTO copies SELECT * FROM plans', '2 3'];
+        }
 
-        yield 'what a procedure committed' => [false, 'CALL copy_twice()', '0 4'];
+        yield 'what a procedure committed' => [false, 'InnoDB', 'CALL copy_twice()', '0 4'];
+    }
+
+    /** The server keeps 64 warnings of a statement, and the one that says that rows stay comes last. */
+    public function testRowsThatStayAreSeenBehindManyWarnings(): void
+    {
+        $this->make(Engine::MariaDB);
+        $other = $this->connect(Engine::MariaDB, self::DATABASE, self::USER);
+        $other->exec('CREATE TABLE copies (price DECIMAL(3, 1)) ENGINE = Aria');
+        $other->exec('INSERT INTO plans SELECT seq, seq FROM seq_4_to_100');
+        $other->beginTransaction();
+        $other->exec('UPDATE plans SET price = 0 WHERE id = 100');
+        $pauses = 0;
+        [$retries] = $this->retries(Engine::MariaDB, static function () use (&$pauses): void {
+            ++$pauses;
+        });
+
+        try {
+            // Each price is cut, with a warning.
+            $retries->statement($statement = new PreparedStatement('INSERT INTO copies SELECT 1.23 FROM plans'));
+            $this->fail('It ran.');
+        } catch (PDOException $error) {
+            $this->assertSame([1205, 0], [$error->errorInfo[1] ?? null, $pauses]);
+        }
+
+        $this->assertFalse($retries->leftNothing($statement));
+        $other->commit();
+        $this->assertSame([99], self::values($other, 'SELECT COUNT(*) FROM copies'));
+    }
+
+    /**
+     * Of two sessions that wait for each other, MariaDB ends the one that did less. Both wrote what it cannot undo.
+     *
+     * @param string $last what waits for a row of the other session, the second one
+     * @param int    $rows how many rows stay of both
+     */
+    #[DataProvider('deadlocks')]
+    public function testRowsThatStayAfterADeadlockAreNotWrittenTwice(string $last, int $rows): void
+    {
+        $this->make(Engine::MariaDB);
+        $this->connect(Engine::MariaDB, self::DATABASE, self::USER)->exec('CREATE TABLE copies (price DECIMAL(3, 1)) ENGINE = Aria');
+        $pauses = 0;
+        [$retries, $database] = $this->retries(Engine::MariaDB, static function () use (&$pauses): void {
+            ++$pauses;
+        }, '9s');
+        $other = $this->start([PHP_BINARY, '-r', <<<'PHP'
+            $pdo = new PDO($argv[1], $argv[2], (string) getenv('TEST_DATABASE_PASSWORD'));
+            $pdo->beginTransaction();
+            $pdo->exec('INSERT INTO copies VALUES (9)');
+
+            for ($price = 0; $price < 20; ++$price) {
+                $pdo->exec("UPDATE plans SET price = {$price} WHERE id > 1");
+            }
+
+            echo "ready\n";
+
+            do {
+                usleep(20_000);
+                $waits = $pdo->query("SELECT variable_value FROM information_schema.global_status WHERE variable_name = 'INNODB_ROW_LOCK_CURRENT_WAITS'")->fetchColumn();
+            } while ($waits === '0');
+
+            $pdo->exec('UPDATE plans SET price = 0 WHERE id = 1');
+            $pdo->commit();
+            PHP, '--', $this->dsn(Engine::MariaDB, self::DATABASE), self::USER]);
+        $this->assertSame("ready\n", $other->line());
+
+        try {
+            $retries->transaction(static function () use ($database, $last): void {
+                foreach (['INSERT INTO copies VALUES (1)', 'UPDATE plans SET price = 11 WHERE id = 1', $last] as $sql) {
+                    $database->execute(new PreparedStatement($sql));
+                }
+            });
+            $this->fail('It ran.');
+        } catch (PDOException $error) {
+            $this->assertSame([1213, 0, true], [$error->errorInfo[1] ?? null, $pauses, $retries->hasLeftRows()]);
+        }
+
+        $this->assertSame([0, '', ''], $other->end());
+        $this->assertSame([[$rows], ['1: 0', '2: 19', '3: 19']], [self::values($this->administrator(Engine::MariaDB, self::DATABASE), 'SELECT COUNT(*) FROM copies'), $this->rows()]);
+    }
+
+    /** @return iterable<string, array{string, int}> */
+    public static function deadlocks(): iterable
+    {
+        yield 'with nothing else to warn of' => ['UPDATE plans SET price = 22 WHERE id = 2', 2];
+
+        yield 'with more warnings than the server keeps' => ['INSERT INTO copies SELECT IFNULL(p.price, 1.23) FROM seq_1_to_99 s LEFT JOIN plans p ON p.id = CAST(s.seq AS SIGNED) - 97', 100];
+    }
+
+    /**
+     * @param list<string> $whole statements that fail after they changed something, and are taken for undone
+     * @param list<string> $parts others, which leave a part
+     * @param list<string> $back  what brings that back
+     */
+    #[DataProvider('failures')]
+    public function testWhatAStatementLeavesWhenItFailsByItself(Engine $engine, array $whole, array $parts, array $back): void
+    {
+        $this->make($engine);
+        $administrator = $this->administrator($engine, self::DATABASE);
+        [$retries] = $this->retries($engine, static function (): void {}, on: $administrator);
+        $fail = static function (string $sql) use ($retries): bool {
+            try {
+                $retries->statement($statement = new PreparedStatement($sql));
+            } catch (PDOException) {
+                return $retries->leftNothing($statement);
+            }
+
+            self::fail("It ran: {$sql}");
+        };
+
+        foreach ($back as $sql) {
+            $administrator->exec($sql);
+        }
+
+        $before = $this->everything();
+
+        foreach ($whole as $sql) {
+            $this->assertSame([true, $before], [$fail($sql), $this->everything()], $sql);
+        }
+
+        foreach ($parts as $sql) {
+            $this->assertFalse($fail($sql), $sql);
+            $this->assertNotSame($before, $this->everything(), $sql);
+
+            foreach ($back as $make) {
+                $administrator->exec($make);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{Engine, list<string>, list<string>, list<string>}> */
+    public static function failures(): iterable
+    {
+        yield 'MariaDB' => [
+            Engine::MariaDB,
+            [
+                'ALTER TABLE plans ADD COLUMN name INT, ADD COLUMN price INT',
+                'ALTER TABLE plans ADD COLUMN name INT, ADD UNIQUE KEY once (half)',
+                'ALTER TABLE plans DROP COLUMN half, ADD CONSTRAINT few CHECK (id < 2), ALGORITHM = COPY',
+                'CREATE OR REPLACE UNIQUE INDEX halves ON plans (half)',
+                'CREATE OR REPLACE VIEW seen AS SELECT missing FROM plans',
+                'CREATE TABLE made (id INT PRIMARY KEY) SELECT 1 AS id UNION ALL SELECT 1',
+                'CREATE TABLE made (id INT PRIMARY KEY) ENGINE = Aria SELECT 1 AS id UNION ALL SELECT 1',
+                'GRANT SELECT (id), INSERT (missing) ON plans TO ' . self::OTHER,
+                'INSERT INTO plans (id) VALUES (4), (1)',
+                'RENAME TABLE doomed TO made, plans TO notes',
+                "SET GLOBAL max_statement_time = 7, GLOBAL innodb_print_all_deadlocks = 'maybe'",
+                'UPDATE plans SET id = 5',
+            ],
+            [
+                'CREATE OR REPLACE TABLE doomed (id INT PRIMARY KEY) SELECT 1 AS id UNION ALL SELECT 1',
+                'DROP SEQUENCE counted, missing',
+                'DROP TABLE doomed, missing',
+                'DROP VIEW seen, missing',
+                'GRANT INSERT ON plans TO ' . self::OTHER . ', nobody_at_all',
+                'INSERT INTO kept VALUES (2), (1)',
+            ],
+            [
+                'CREATE TABLE IF NOT EXISTS doomed (id INT)',
+                'CREATE SEQUENCE IF NOT EXISTS counted',
+                'ALTER TABLE plans ADD COLUMN IF NOT EXISTS half INT DEFAULT 1, ADD KEY IF NOT EXISTS halves (half)',
+                'CREATE OR REPLACE VIEW seen AS SELECT id FROM plans',
+                'CREATE OR REPLACE TABLE kept (id INT PRIMARY KEY) ENGINE = Aria SELECT 1 AS id',
+                'GRANT INSERT ON plans TO ' . self::OTHER . '; REVOKE INSERT ON plans FROM ' . self::OTHER,
+            ],
+        ];
+
+        yield 'PostgreSQL' => [
+            Engine::PostgreSQL,
+            [
+                'ALTER TABLE plans ADD COLUMN name INT, ADD COLUMN price INT',
+                'CREATE UNIQUE INDEX halves ON plans ((id / 2))',
+                'CREATE TABLE made AS SELECT 1 / (id - 2) AS id FROM plans',
+                'DROP TABLE doomed, missing',
+                'INSERT INTO plans VALUES (4, 40), (1, 0)',
+            ],
+            [
+                'CALL adds_twice()',
+                'CREATE UNIQUE INDEX CONCURRENTLY halves ON plans ((id / 2))',
+                'DO $$ BEGIN CREATE TABLE made (id INT); COMMIT; DROP TABLE missing; END $$',
+            ],
+            [
+                'CREATE TABLE IF NOT EXISTS doomed (id INT)',
+                'DROP INDEX IF EXISTS halves',
+                'DROP TABLE IF EXISTS made',
+                'DELETE FROM plans WHERE id > 3',
+                'CREATE OR REPLACE PROCEDURE adds_twice() LANGUAGE plpgsql AS $$ BEGIN INSERT INTO plans VALUES (4, 40); COMMIT; INSERT INTO plans VALUES (4, 40); END $$',
+            ],
+        ];
     }
 
     #[DataProvider('statements')]
@@ -283,19 +418,21 @@ final class RunTest extends DatabaseTestCase
     {
         $this->make($engine);
         $report = $waits ? $this->read($engine) : null;
-        [, $out] = $this->runner($engine, "yield new RawSql('{$sql}', '{$sql}');");
+        $runner = $this->begin("yield new RawSql('{$sql}', '{$sql}');");
         [$lock] = $this->lock($engine);
         $this->assertTrue(self::soon(static fn (): bool => $lock->holder()?->sql === $sql && $lock->holder()?->waits === $waits));
 
-        [$code, $said, $err] = $this->type($engine, 'cancel');
+        [$code, $said, $err] = $this->type('cancel');
 
         $this->assertSame([ExitCode::Done, ''], [$code, $err]);
         $this->assertSame("Stopping after N s: {$sql}\nThe run ended.\n", $said);
-        $this->assertSame("It failed.\n", stream_get_contents($out));
-        $this->assertSame(['failed', match ($engine) {
-            Engine::MariaDB => '1317',
-            Engine::PostgreSQL => '57014',
-        }], self::values($this->administrator($engine, self::DATABASE), 'SELECT state FROM ' . self::history($engine) . ' UNION ALL SELECT error_code FROM ' . self::history($engine)));
+        [$code, $said, $err] = $this->end($runner);
+        $this->assertSame([1, ''], [$code, $said]);
+        $this->assertStringStartsWith("PROJECT/migrations/20260101000001_change.php, step 1: It failed, and nothing of the migration is left.\n\n  {$sql}\n\nSQLSTATE[", $err);
+        $this->assertSame(['done', $engine === Engine::MariaDB ? 'failed 1317' : 'failed 57014'], self::values(
+            $this->administrator($engine, self::DATABASE),
+            "SELECT CONCAT_WS(' ', state, error_code) FROM {$this->history()} ORDER BY id"
+        ));
         $this->assertNull($lock->holder());
         // Nothing is left that would change the table now.
         $report?->commit();
@@ -319,10 +456,7 @@ final class RunTest extends DatabaseTestCase
     {
         $this->make($engine);
         [$lock] = $this->lock($engine);
-        [$first] = $this->runner($engine);
-        proc_terminate($first, 9);
-        $this->assertTrue(self::soon(static fn (): bool => $lock->holder() === null));
-        // The first one made the history, and now no row can be added to it.
+        // No row can be added to the history.
         $other = $this->connect($engine, self::DATABASE, self::USER);
         $other->beginTransaction();
         $other->exec(match ($engine) {
@@ -330,13 +464,13 @@ final class RunTest extends DatabaseTestCase
             Engine::PostgreSQL => 'LOCK TABLE migrations.history IN SHARE MODE',
         });
 
-        [, $out] = $this->runner($engine, "yield new RawSql('" . self::ADD . "', '" . self::ADD . "');");
+        $runner = $this->begin(self::RAW);
         $this->assertTrue(self::soon(fn (): bool => $this->waiting() === 1));
         $run = $lock->holder();
 
         $this->assertSame([true, null, false], [$run?->isShown, $run?->sql, $run?->waits]);
         $other->rollBack();
-        $this->assertSame("It is done.\n", stream_get_contents($out));
+        $this->assertSame([0, self::DONE, ''], $this->end($runner));
     }
 
     #[DataProvider('engines')]
@@ -347,15 +481,15 @@ final class RunTest extends DatabaseTestCase
         $other->beginTransaction();
         $other->exec('UPDATE plans SET price = 0 WHERE id = 1');
         $sql = 'UPDATE plans SET price = 5 WHERE id = 1';
-        [$runner] = $this->runner($engine, "yield new RawSql('{$sql}', '{$sql}');");
+        $runner = $this->begin("yield new RawSql('{$sql}', '{$sql}');");
         [$lock] = $this->lock($engine);
         $this->assertTrue(self::soon(fn (): bool => $lock->holder()?->sql === $sql && $this->waiting() === 1));
-        proc_terminate($runner, 9);
+        $runner->kill();
         // A wait for a table would end here on MariaDB, which looks for its client once a second.
         usleep(1_200_000);
         $this->assertSame($sql, $lock->holder()?->sql, 'The server goes on with it.');
 
-        [$code, $said] = $this->type($engine, 'cancel');
+        [$code, $said] = $this->type('cancel');
 
         $this->assertSame([ExitCode::Done, "Stopping after N s: {$sql}\nThe run ended.\n"], [$code, $said]);
         $other->commit();
@@ -367,26 +501,26 @@ final class RunTest extends DatabaseTestCase
     {
         $administrator = $this->make($engine);
         $report = $this->read($engine);
-        [, $out] = $this->runner($engine, "yield new RawSql('" . self::ADD . "', '" . self::ADD . "');");
+        $runner = $this->begin(self::RAW);
         [$lock] = $this->lock($engine);
         $this->assertTrue(self::soon(static fn (): bool => $lock->holder()?->waits === true));
 
-        [$code, $said, $err] = $this->type($engine, 'cancel', self::OTHER);
+        [$code, $said, $err] = $this->type('cancel', self::OTHER);
 
         $this->assertSame([ExitCode::Failed, ''], [$code, $said]);
-        $this->assertMatchesRegularExpression('~^The run is of (another user of the server|migrations_runner), in session \d+, and only its own user can stop it, or an administrator of the server\.\n$~D', $err);
+        $this->assertMatchesRegularExpression('~^The run is of (another user of the server|migrations_user), in session \d+, and only its own user can stop it, or an administrator of the server\.\n$~D', $err);
 
         // It can now see what every session executes, and not stop it.
         $administrator->exec(match ($engine) {
             Engine::MariaDB => 'GRANT PROCESS ON *.* TO ' . self::OTHER,
             Engine::PostgreSQL => 'GRANT pg_read_all_stats TO ' . self::OTHER,
         });
-        [$code, $said, $err] = $this->type($engine, 'cancel', self::OTHER);
+        [$code, $said, $err] = $this->type('cancel', self::OTHER);
 
         $this->assertSame([ExitCode::Failed, ''], [$code, $said]);
-        $this->assertStringStartsWith('The server did not stop the run, which is of migrations_runner', $err);
+        $this->assertStringStartsWith('The server did not stop the run, which is of migrations_user', $err);
         $report->commit();
-        $this->assertSame("It is done.\n", stream_get_contents($out));
+        $this->assertSame([0, self::DONE, ''], $this->end($runner));
     }
 
     #[DataProvider('waits')]
@@ -397,7 +531,7 @@ final class RunTest extends DatabaseTestCase
         $other = $this->connect($engine, self::DATABASE, self::USER);
         $other->beginTransaction();
         $other->exec('UPDATE plans SET price = 0 WHERE id = 1');
-        $this->runner($engine, $migration);
+        $this->begin($migration);
         [$lock, $database] = $this->lock($engine);
         $this->assertTrue(self::soon(static fn (): bool => $lock->holder()?->sql !== null));
         $later = $this->read($engine, 'notes');
@@ -414,7 +548,7 @@ final class RunTest extends DatabaseTestCase
         })->follow();
 
         $this->assertMatchesRegularExpression(
-            '~^The run is of migrations_runner( from \S+)?, in session \d+\.\n\n(ALTER|UPDATE) .+\n  \d s: '
+            '~^The run is of migrations_user( from \S+)?, in session \d+\.\n\n(ALTER|UPDATE) .+\n  \d s: '
             . str_replace(['OTHER', 'LATER'], [self::session($engine, $other), self::session($engine, $later)], $line)
             . '\n\nThe run ended\.\n$~D',
             $said
@@ -424,45 +558,32 @@ final class RunTest extends DatabaseTestCase
     /** @return iterable<string, array{Engine, bool, string, string}> */
     public static function waits(): iterable
     {
-        $add = "yield new RawSql('" . self::ADD . "', '" . self::ADD . "');";
-        $update = "yield Rak200\\SqlBuilder\\Dml\\Update::create()->table('plans')->set('price', 1)->where(Rak200\\SqlBuilder\\Common\\Expr::eq('id', 1));";
+        $update = "yield Update::create()->table('plans')->set('price', 1)->where(Expr::eq('id', 1));";
 
-        yield 'a table, on MariaDB' => [Engine::MariaDB, true, $add, 'waiting for a lock\. Sessions with a transaction open, the oldest first: OTHER, LATER\. Sessions that wait behind it: 1\.'];
+        yield 'a table, on MariaDB' => [Engine::MariaDB, true, self::RAW, 'waiting for a lock\. Sessions with a transaction open, the oldest first: OTHER, LATER\. Sessions that wait behind it: 1\.'];
 
-        yield 'a table, with no privilege to ask' => [Engine::MariaDB, false, $add, 'waiting for a lock\.'];
+        yield 'a table, with no privilege to ask' => [Engine::MariaDB, false, self::RAW, 'waiting for a lock\.'];
 
         yield 'a row, on MariaDB' => [Engine::MariaDB, true, $update, 'waiting for a lock\. Sessions that block it: OTHER\. Sessions that wait behind it: 1\.'];
 
         yield 'a row, with no privilege to ask' => [Engine::MariaDB, false, $update, 'running\.'];
 
-        yield 'a table, on PostgreSQL' => [Engine::PostgreSQL, false, $add, 'waiting for a lock\. Sessions that block it: OTHER\. Sessions that wait behind it: 1\.'];
+        yield 'a table, on PostgreSQL' => [Engine::PostgreSQL, false, self::RAW, 'waiting for a lock\. Sessions that block it: OTHER\. Sessions that wait behind it: 1\.'];
 
         yield 'a row, on PostgreSQL' => [Engine::PostgreSQL, false, $update, 'waiting for a lock\. Sessions that block it: OTHER\. Sessions that wait behind it: 1\.'];
     }
 
-    /** Makes the database, with a table in it, and gives a connection that can make users. */
-    private function make(Engine $engine): PDO
+    /** Makes the database, with tables that a migration made, and gives a connection to it with every right. */
+    protected function make(Engine $engine): PDO
     {
-        $administrator = $this->administrator($engine);
-        $password = $administrator->quote((string) getenv('TEST_DATABASE_PASSWORD'));
-        $this->engine = $engine;
-
-        foreach ([self::USER, self::OTHER] as $user) {
-            $administrator->exec("CREATE USER {$user} " . ($engine === Engine::MariaDB ? 'IDENTIFIED BY ' : 'PASSWORD ') . $password);
-        }
-
-        if ($engine === Engine::MariaDB) {
-            $administrator->exec('CREATE DATABASE ' . self::DATABASE);
-            $administrator->exec('GRANT ALL ON ' . self::DATABASE . '.* TO ' . self::USER);
-            $administrator->exec('GRANT SELECT ON ' . self::DATABASE . '.* TO ' . self::OTHER);
-        } else {
-            $administrator->exec('CREATE DATABASE ' . self::DATABASE . ' OWNER ' . self::USER);
-        }
-
-        $owner = $this->connect($engine, self::DATABASE, self::USER);
-        $owner->exec('CREATE TABLE plans (id INT PRIMARY KEY, price INT)');
-        $owner->exec('INSERT INTO plans VALUES (1, 10), (2, 20), (3, 30)');
-        $owner->exec('CREATE TABLE notes (id INT)');
+        $administrator = parent::make($engine);
+        $this->file(
+            '00_tables',
+            'CREATE TABLE plans (id INT PRIMARY KEY, price INT)',
+            'INSERT INTO plans VALUES (1, 10), (2, 20), (3, 30)',
+            'CREATE TABLE notes (id INT)'
+        );
+        $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
 
         return $administrator;
     }
@@ -480,10 +601,8 @@ final class RunTest extends DatabaseTestCase
     /** How many sessions of the server wait for a lock. */
     private function waiting(): int
     {
-        self::assertNotNull($this->engine);
-
         // MariaDB's list of transactions stays as it was while it is read more than ten times a second.
-        $count = self::values($this->administrator($this->engine), match ($this->engine) {
+        $count = self::values($this->administrator($this->engine()), match ($this->engine()) {
             Engine::MariaDB => "SELECT COUNT(*) + (SELECT CAST(variable_value AS SIGNED) FROM information_schema.global_status WHERE variable_name = 'INNODB_ROW_LOCK_CURRENT_WAITS') FROM information_schema.processlist WHERE state LIKE 'Waiting for%lock'",
             Engine::PostgreSQL => 'SELECT COUNT(DISTINCT pid) FROM pg_locks WHERE NOT granted',
         })[0];
@@ -501,153 +620,80 @@ final class RunTest extends DatabaseTestCase
         return "{$number}";
     }
 
-    /** @return array{RunLock, Database} the lock of a run, on a connection of its own */
-    private function lock(Engine $engine, string $limit = '1s', ?Policy $policy = null): array
+    /** @return array{RunLock, Database} the lock of a run, on a connection of its own unless one is given */
+    private function lock(Engine $engine, string $limit = '1s', ?Policy $policy = null, ?PDO $on = null): array
     {
         $policy = ($policy ?? Policy::create())->targets('12.3', '18')->turnOff(Rule::RightDatabase);
-        $database = new Database(new Connection($this->connect($engine, self::DATABASE, self::USER), 'test'), $policy, new LockTimeout($limit));
+        $database = new Database(new Connection($on ?? $this->connect($engine, self::DATABASE, self::USER), 'test'), $policy, new LockTimeout($limit));
 
         return [new RunLock($database, $policy), $database];
     }
 
     /**
      * @param Closure(int): void $pause what happens in the place of each pause
+     * @param null|PDO           $on    another connection than one of the project's user
      *
      * @return array{Retries, Database}
      */
-    private function retries(Engine $engine, Closure $pause): array
+    private function retries(Engine $engine, Closure $pause, string $limit = '1s', ?PDO $on = null): array
     {
-        [, $database] = $this->lock($engine);
+        [, $database] = $this->lock($engine, $limit, on: $on);
 
         return [new Retries($database, static function (): void {}, $pause), $database];
     }
 
     /**
-     * Starts a runner, and gives it back when it has the lock.
+     * Starts a run that applies one more migration, and gives it back when it is at it.
      *
-     * @param null|string $migration the body of the `up()` that it applies
-     *
-     * @return array{resource, resource} the process, and what it prints from then on
+     * @param string $body the body of its `up()`
      */
-    private function runner(Engine $engine, ?string $migration = null, string $limit = 'none'): array
+    private function begin(string $body, string $limit = 'none'): RunningCommand
     {
-        [$process, $out] = $this->start([
-            PHP_BINARY,
-            __DIR__ . '/../Fixtures/runner.php',
-            $this->dsn($engine, self::DATABASE),
-            self::USER,
-            $limit,
-            ...($migration === null ? [] : [$this->folder->migration($migration)->path]),
-        ]);
+        $this->build('01_change', $body);
 
-        $first = fgets($out);
-
-        // What it says instead is an error, and then it ends.
-        $this->assertSame("It has the lock.\n", $first === "It has the lock.\n" ? $first : $first . stream_get_contents($out));
-
-        return [$process, $out];
+        return $this->startMigrate("--lock-timeout={$limit}");
     }
 
-    /**
-     * Starts a process that ends with the test.
-     *
-     * @param list<string> $command
-     *
-     * @return array{resource, resource} the process, and what it prints
-     */
-    private function start(array $command): array
+    /** @return array{int, string, string} how a run ended, and what it said since its last line that was read */
+    private function end(RunningCommand $runner): array
     {
-        $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w']], $pipes);
+        [$code, $out, $err] = $runner->end();
 
-        $this->assertIsResource($process);
-        $this->assertTrue(is_resource($pipes[0]) && is_resource($pipes[1]));
-        $this->processes[] = $process;
-        $this->inputs[] = $pipes[0];
-
-        return [$process, $pipes[1]];
-    }
-
-    /** @return array{ExitCode, string, string} how the command ended, and what went to each output, with `N` for a time */
-    private function type(Engine $engine, string $verb, string $user = self::USER): array
-    {
-        $dsn = $this->dsn($engine, self::DATABASE);
-        $out = '';
-        $err = '';
-        $path = $this->folder->write('migrations.php', <<<PHP
-            <?php
-
-            use Rak200\\Migrations\\Connection;
-            use Rak200\\Migrations\\Policy;
-            use Rak200\\Migrations\\Rule;
-
-            return Policy::create()
-                ->targets('12.3', '18')
-                ->folders('migrations')
-                ->turnOff(Rule::RightDatabase)
-                ->connect('default', static fn () => new Connection(new PDO('{$dsn}', '{$user}', (string) getenv('TEST_DATABASE_PASSWORD')), 'test'));
-            PHP);
-
-        $code = new Console(
-            static function (string $text) use (&$out): void {
-                $out .= $text;
-            },
-            static function (string $text) use (&$err): void {
-                $err .= $text;
-            }
-        )->run(['bin/migrations', $verb, "--config={$path}"]);
-
-        return [$code, (string) preg_replace('~ \d+ s: ~', ' N s: ', $out), $err];
+        return [$code, $this->letters($out), $this->letters($err)];
     }
 
     /** @return list<mixed> the columns of the table, as another session sees them */
     private function columns(): array
     {
-        self::assertNotNull($this->engine);
+        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND table_schema IN ('public', '" . self::DATABASE . "') ORDER BY ordinal_position");
+    }
 
-        return self::values($this->administrator($this->engine, self::DATABASE), "SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' ORDER BY ordinal_position");
+    /** @return list<list<mixed>> what is in the database: tables with their columns and indexes, rows, rights, and settings of the server */
+    private function everything(): array
+    {
+        $administrator = $this->administrator($this->engine(), self::DATABASE);
+        $schema = $this->engine() === Engine::MariaDB ? self::DATABASE : 'public';
+
+        return array_map(static fn (string $sql): array => self::values($administrator, $sql), [
+            "SELECT CONCAT(table_name, ' ', table_type) FROM information_schema.tables WHERE table_schema = '{$schema}' ORDER BY 1",
+            "SELECT CONCAT(table_name, ' ', column_name) FROM information_schema.columns WHERE table_schema = '{$schema}' ORDER BY 1",
+            "SELECT CONCAT(id, ' ', price) FROM plans ORDER BY 1",
+            ...match ($this->engine()) {
+                Engine::MariaDB => [
+                    "SELECT CONCAT(table_name, ' ', index_name, ' ', non_unique) FROM information_schema.statistics WHERE table_schema = '{$schema}' ORDER BY 1",
+                    'SELECT id FROM kept ORDER BY 1',
+                    "SELECT CONCAT(grantee, ' ', table_name, ' ', privilege_type) FROM information_schema.table_privileges WHERE table_schema = '{$schema}' ORDER BY 1",
+                    "SELECT CONCAT(grantee, ' ', table_name, ' ', column_name, ' ', privilege_type) FROM information_schema.column_privileges WHERE table_schema = '{$schema}' ORDER BY 1",
+                    "SELECT CONCAT(@@global.max_statement_time, ' ', @@global.innodb_print_all_deadlocks)",
+                ],
+                Engine::PostgreSQL => ["SELECT indexdef FROM pg_indexes WHERE schemaname = '{$schema}' ORDER BY 1"],
+            },
+        ]);
     }
 
     /** @return list<mixed> its rows */
     private function rows(): array
     {
-        self::assertNotNull($this->engine);
-
-        return self::values($this->administrator($this->engine, self::DATABASE), "SELECT CONCAT(id, ': ', price) FROM plans ORDER BY id");
-    }
-
-    private static function history(Engine $engine): string
-    {
-        return match ($engine) {
-            Engine::MariaDB => 'migrations_history',
-            Engine::PostgreSQL => 'migrations.history',
-        };
-    }
-
-    /** @return list<mixed> the one column of a query */
-    private static function values(PDO $pdo, string $sql): array
-    {
-        $rows = $pdo->query($sql);
-
-        self::assertNotFalse($rows);
-
-        return array_values($rows->fetchAll(PDO::FETCH_COLUMN));
-    }
-
-    /**
-     * Whether something is so within 5 s.
-     *
-     * @param Closure(): bool $is
-     */
-    private static function soon(Closure $is): bool
-    {
-        for ($i = 0; $i < 250; ++$i) {
-            if ($is()) {
-                return true;
-            }
-
-            usleep(20_000);
-        }
-
-        return false;
+        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT CONCAT(id, ': ', price) FROM plans ORDER BY id");
     }
 }

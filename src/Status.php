@@ -46,11 +46,12 @@ final readonly class Status
     /**
      * Compares the files with the attempts.
      *
-     * @param Target              $target         the server, for the migrations that are pending
-     * @param list<MigrationFile> $files          the migrations of the project
-     * @param list<Attempt>       $attempts       the last attempt of each one, as {@see History::attempts()} gives them
-     * @param list<Rule>          $off            the rules that are off in the environment
-     * @param bool                $hasOlderTables whether the database has tables, and no history of what made them
+     * @param Target              $target   the server, for the migrations that are pending
+     * @param list<MigrationFile> $files    the migrations of the project
+     * @param list<Attempt>       $attempts the last attempt of each one, as {@see History::attempts()} gives them
+     * @param list<Rule>          $off      the rules that are off in the environment
+     * @param null|string         $doubt    why nothing says which of them the database has, as {@see History::doubt()} gives it
+     * @param list<Version>       $late     the versions of the late ones that may run
      *
      * @throws InvalidRecordException when what was recorded of one that ran cannot be read
      */
@@ -61,7 +62,8 @@ final readonly class Status
         array $off = [],
         /** Whether a run is going on, so that this can change at any moment. */
         public bool $isBusy = false,
-        bool $hasOlderTables = false
+        ?string $doubt = null,
+        array $late = []
     ) {
         $key = static fn (Attempt|MigrationFile $migration): string => "{$migration->version}/{$migration->module}";
         $files = Arr::keyBy($files, $key);
@@ -82,14 +84,12 @@ final readonly class Status
             } elseif ($file !== null) {
                 $old = self::renamed($file, $gone);
                 $gone = Arr::filter($gone, static fn (Attempt $attempt): bool => $attempt !== $old);
-                $migrations[] = self::pending($file, $attempt, $old, $newest, $target, $off);
+                $migrations[] = self::waiting($file, $attempt, $old, $newest, $late, $target, $off);
             }
         }
 
         $isPending = Iter::any($migrations, static fn (MigrationStatus $migration): bool => $migration->standing->isPending());
-        $errors = $hasOlderTables && $isPending
-            ? ['The database has tables, and no history of what made them, so nothing says which of these migrations it has already.']
-            : [];
+        $errors = $doubt !== null && $isPending ? [$doubt] : [];
 
         foreach ($migrations as $migration) {
             if ($migration->error !== null) {
@@ -101,7 +101,7 @@ final readonly class Status
         $this->errors = $errors;
         $this->warnings = $gone === [] ? [] : [
             "These ran, and have no file here:\n\n"
-            . Str::join(Arr::map($gone, static fn (Attempt $attempt): string => '  ' . self::name($attempt) . "\n"))
+            . Str::join(Arr::map($gone, static fn (Attempt $attempt): string => '  ' . Printable::name($attempt) . "\n"))
             . "\nEither this code is older than the database, or the files are gone, and a new database would not have what they did.",
         ];
     }
@@ -109,14 +109,18 @@ final readonly class Status
     /**
      * Reads what is on a database and in the folders of a project, and compares them.
      *
+     * @param list<Version> $late    the versions of the late migrations that may run
+     * @param bool          $hasLock whether this session has the lock of a run, so that no other run is going on
+     *
      * @throws ConnectionException       when the connection fails
      * @throws HistoryException          when the history cannot be read, or is not of this database
      * @throws InvalidMigrationException when the folders or the names of the files are not what they have to be
      */
-    public static function of(Database $database, Policy $policy): self
+    public static function of(Database $database, Policy $policy, array $late = [], bool $hasLock = false): self
     {
         $history = new History($database, $policy);
         $lock = new RunLock($database, $policy);
+        $files = $policy->folders->migrations();
         $running = [];
 
         // A run writes how an attempt ended before it frees the lock. So one that is running, and is running
@@ -126,16 +130,47 @@ final readonly class Status
             $attempts = $history->attempts();
             $running = Arr::filter($attempts, static fn (Attempt $attempt): bool => $attempt->state === State::Running);
             $running = Arr::values(Arr::map($running, static fn (Attempt $attempt): int => $attempt->id));
-            $isBusy = $lock->holder() !== null;
+            $isBusy = !$hasLock && $lock->holder() !== null;
         } while (!$isBusy && $running !== $before);
 
         return new self(
             $database->target,
-            $policy->folders->migrations(),
+            $files,
             $attempts,
             $policy->off($database->environment),
             $isBusy,
-            $attempts === [] && new HistoryTable($database, $policy)->hasOlderTables()
+            $attempts === [] ? $history->doubt($files) : null,
+            $late
+        );
+    }
+
+    /**
+     * The migrations that have not run, in the order they would.
+     *
+     * @return list<MigrationFile>
+     */
+    public function pending(): array
+    {
+        $files = [];
+
+        foreach ($this->migrations as $migration) {
+            if ($migration->standing->isPending() && $migration->file !== null) {
+                $files[] = $migration->file;
+            }
+        }
+
+        return $files;
+    }
+
+    /**
+     * Whether the database has all that this code has, and nothing is wrong. A run can be at a migration
+     * that has no file here, of a newer version of the code.
+     */
+    public function isDone(): bool
+    {
+        return $this->errors === [] && !Iter::any(
+            $this->migrations,
+            static fn (MigrationStatus $migration): bool => $migration->standing->isPending() || $migration->standing === Standing::Running && $migration->file !== null
         );
     }
 
@@ -146,7 +181,7 @@ final readonly class Status
      */
     private static function begun(?MigrationFile $file, Attempt $attempt, bool $isBusy, bool $isLockOff): MigrationStatus
     {
-        $name = self::name($file ?? $attempt);
+        $name = Printable::name($file ?? $attempt);
 
         if ($isBusy && $attempt->state === State::Running) {
             return new MigrationStatus(Standing::Running, $name, $file, $attempt);
@@ -183,25 +218,29 @@ final readonly class Status
             default => [Standing::Changed, (string) $difference],
         };
 
-        return new MigrationStatus($standing, self::name($file ?? $attempt), $file, $attempt, $error);
+        return new MigrationStatus($standing, Printable::name($file ?? $attempt), $file, $attempt, $error);
     }
 
     /**
      * One that has not run.
      *
-     * @param null|Attempt $old    the one that ran with the same SQL, and has no file
-     * @param null|Attempt $newest the one with the latest version of all that ran
-     * @param list<Rule>   $off
+     * @param null|Attempt  $old    the one that ran with the same SQL, and has no file
+     * @param null|Attempt  $newest the one with the latest version of all that ran
+     * @param list<Version> $late   the versions of the late ones that may run
+     * @param list<Rule>    $off
      */
-    private static function pending(MigrationFile $file, ?Attempt $attempt, ?Attempt $old, ?Attempt $newest, Target $target, array $off): MigrationStatus
+    private static function waiting(MigrationFile $file, ?Attempt $attempt, ?Attempt $old, ?Attempt $newest, array $late, Target $target, array $off): MigrationStatus
     {
+        $isLate = $newest !== null && $file->version->value < $newest->version->value;
+        $isAllowed = Iter::any($late, static fn (Version $version): bool => $version->value === $file->version->value);
+
         [$standing, $error] = match (true) {
-            $old !== null => [Standing::Renamed, "{$file->path} gives the SQL of " . self::name($old) . ', which ran, and has no file any more. Under another name it would run again. Give the file that name back.'],
-            $newest !== null && $file->version->value < $newest->version->value => [Standing::Late, "{$file->path} is late: " . self::name($newest) . ' ran already, and has a later version. If it ran on no database yet, give its file a version of now.'],
-            default => [Standing::Pending, self::refusal($file, $target, $off)],
+            $old !== null => [Standing::Renamed, "{$file->path} gives the SQL of " . Printable::name($old) . ', which ran, and has no file any more. Under another name it would run again. Give the file that name back.'],
+            $isLate && !$isAllowed => [Standing::Late, "{$file->path} is late: " . Printable::name($newest) . " ran already, and has a later version. If it ran on no database yet, give its file a version of now. If it can run after that one, migrate takes --allow-out-of-order={$file->version}."],
+            default => [$isLate ? Standing::Late : Standing::Pending, self::refusal($file, $target, $off)],
         };
 
-        return new MigrationStatus($standing, self::name($file), $file, $attempt, $error);
+        return new MigrationStatus($standing, Printable::name($file), $file, $attempt, $error);
     }
 
     /**
@@ -255,11 +294,5 @@ final readonly class Status
         }
 
         return null;
-    }
-
-    /** Which one it is, for people, on one line. The history holds what anyone who can write there wrote. */
-    private static function name(Attempt|MigrationFile $migration): string
-    {
-        return Printable::line(($migration->module === null ? '' : "{$migration->module}/") . "{$migration->version}_{$migration->name}");
     }
 }

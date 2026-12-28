@@ -27,7 +27,9 @@ final readonly class Plan
     /**
      * Renders every migration, and runs nothing.
      *
-     * @param list<MigrationFile> $files the migrations, in the order they run
+     * @param list<MigrationFile> $files           the migrations, in the order they run
+     * @param list<string>        $transactionless the names of the tables of the server that have no
+     *                                             transactions, and of all that leads to one, such as a view
      *
      * @throws InvalidMigrationException when a step of one of them cannot be rendered, or breaks a rule
      *                                   that is on
@@ -41,10 +43,11 @@ final readonly class Plan
          *
          * @var list<Rule>
          */
-        public array $off = []
+        public array $off = [],
+        array $transactionless = []
     ) {
-        $this->migrations = Arr::map($files, static function (MigrationFile $file) use ($target, $off): PlannedMigration {
-            $migration = new PlannedMigration($file, $target);
+        $this->migrations = Arr::map($files, static function (MigrationFile $file) use ($target, $off, $transactionless): PlannedMigration {
+            $migration = new PlannedMigration($file, $target, $transactionless);
 
             if (!Arr::contains($off, Rule::NoDrop)) {
                 DropGuard::check($migration, $target->engine);
