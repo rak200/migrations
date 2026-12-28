@@ -30,7 +30,13 @@ final readonly class HistoryTable
     private const int NO_SUCH_TABLE = 1146;
 
     /** Where MariaDB says which tables there are. A view and a sequence are there too. */
-    private const string TABLES = "information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND NOT (table_schema = ? AND table_name = ?) AND";
+    private const string MARIADB_TABLES = "information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED')";
+
+    /**
+     * The same on PostgreSQL. The tables of an extension, such as PostGIS, come with it, and say nothing
+     * of the application.
+     */
+    private const string POSTGRESQL_TABLES = "pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')";
 
     /**
      * With its engine stated, since a table with no transactions would keep the row of a migration that was
@@ -192,13 +198,38 @@ final readonly class HistoryTable
         $dialect = $this->database->target->dialect;
 
         $others = match (true) {
-            !$dialect instanceof MariaDbDialect => "pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' AND NOT (n.nspname = ? AND c.relname = ?)",
+            !$dialect instanceof MariaDbDialect => self::POSTGRESQL_TABLES . ' AND NOT (n.nspname = ? AND c.relname = ?)',
             // The tables of the application can all be in other databases, and its own have none.
-            $dialect->schemas === SchemaNames::Database => self::TABLES . " table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')",
-            default => self::TABLES . " table_schema = {$dialect->quoteValue(self::application($this->database))}",
+            $dialect->schemas === SchemaNames::Database => self::MARIADB_TABLES . " AND NOT (table_schema = ? AND table_name = ?) AND table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')",
+            default => self::MARIADB_TABLES . " AND NOT (table_schema = ? AND table_name = ?) AND table_schema = {$dialect->quoteValue(self::application($this->database))}",
         };
 
         return !$this->database->run("SELECT EXISTS (SELECT 1 FROM {$others})", $this->schema, $this->table)->fetchColumn();
+    }
+
+    /**
+     * Whether the database has tables that no history tells of, which can be older than the migrations. With
+     * the history of another project there, they can be of that one, and nothing says which are not.
+     */
+    public function hasOlderTables(): bool
+    {
+        $ours = self::COMMENT . '%';
+        $application = self::application($this->database);
+
+        return (bool) $this->database->run(...match ($this->database->target->engine) {
+            // Of this database alone, even where a schema is one: the others can be of other applications.
+            Engine::MariaDB => [
+                'SELECT EXISTS (SELECT 1 FROM ' . self::MARIADB_TABLES . ' AND table_schema = ?) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ?)',
+                $application,
+                $application,
+                "{$application}_migrations",
+                $ours,
+            ],
+            Engine::PostgreSQL => [
+                'SELECT EXISTS (SELECT 1 FROM ' . self::POSTGRESQL_TABLES . ") AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'r' AND obj_description(oid, 'pg_class') LIKE ?)",
+                $ours,
+            ],
+        })->fetchColumn();
     }
 
     /**

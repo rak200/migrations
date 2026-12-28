@@ -10,7 +10,12 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Console;
 use Rak200\Migrations\ExitCode;
+use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\PlannedMigration;
+use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use RuntimeException;
 
 use function array_values;
@@ -18,6 +23,7 @@ use function chdir;
 use function getcwd;
 use function glob;
 use function rtrim;
+use function var_export;
 
 /**
  * @internal
@@ -35,13 +41,16 @@ final class ConsoleTest extends TestCase
         bin/migrations lint [--config=<file>]
             Checks every migration for every server, and warns of what is risky. It exits 1 for an error.
 
-        bin/migrations watch [--connection=<name>] [--config=<file>]
+        bin/migrations status [--connection=<name>] [--check] [-v] [--config=<file>]
+            Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.
+
+        bin/migrations watch [--connection=<name>] [-v] [--config=<file>]
             Says what a run is doing on the server, and what it waits for, until it ends.
 
-        bin/migrations cancel [--connection=<name>] [--config=<file>]
+        bin/migrations cancel [--connection=<name>] [-v] [--config=<file>]
             Stops the run that is going on, and its statement on the server.
 
-        The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another.
+        The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another. With -v, a failure to connect shows what the driver says of it, which can name the user and the server.
 
         TEXT;
 
@@ -223,6 +232,152 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("Migrations: 1. Warnings: 1. Errors: 0.\n", $out);
     }
 
+    public function testStatusSaysWhereEachMigrationStands(): void
+    {
+        $ran = [
+            self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php')),
+            self::row($this->folder->migration("yield new RawSql('SELECT 2');", 'then/20260102000000_b.php')),
+            self::row($this->folder->migration("yield new RawSql('SELECT 3');", 'migrations/20260103000000_c.php'), ['state' => 'failed', 'error_code' => '1050']),
+        ];
+        $bad = $this->folder->migration('yield 1;', 'migrations/20260104000000_d.php')->path;
+        $this->connections(['default' => 'throw new LogicException()', 'test' => self::database($ran)]);
+
+        $this->assertSame([ExitCode::Done, <<<TEXT
+            db-1/app, production
+
+            applied  2026-12-26 14:18 UTC  20260101000000_a
+            missing  2026-12-26 14:18 UTC  20260102000000_b
+            pending  2026-12-26 14:18 UTC  20260103000000_c (failed, with the error 1050)
+            pending                        20260104000000_d
+
+            warning: These ran, and have no file here:
+
+              20260102000000_b
+
+            Either this code is older than the database, or the files are gone, and a new database would not have what they did.
+
+            error: {$bad}, step 1: A step is a builder of a statement, or a RawSql, and this is int.
+
+            Migrations: 4. Pending: 2. Warnings: 1. Errors: 1.
+
+            TEXT, ''], $this->type('status', '--connection=test'));
+    }
+
+    public function testStatusOfAProjectWithNoMigration(): void
+    {
+        $this->folder->mkdir('migrations');
+        $this->connections(['default' => self::database([], self::IDLE)]);
+
+        $this->assertSame([ExitCode::Done, <<<'TEXT'
+            db-1/app, production. A run is going on, so this can change at any moment.
+
+            Migrations: 0. Pending: 0. Warnings: 0. Errors: 0.
+
+            TEXT, ''], $this->type('status', '--check'));
+    }
+
+    /**
+     * @param array<string, string>                $files the body of each migration that is there
+     * @param array<string, array{string, string}> $ran   the body and the state of each one that began
+     */
+    #[DataProvider('checks')]
+    public function testStatusCheckEndsAsARunWould(array $files, array $ran, bool $isBusy, ExitCode $code): void
+    {
+        $this->folder->mkdir('migrations');
+        $rows = [];
+
+        foreach ($files as $name => $body) {
+            $this->folder->migration($body, "migrations/2026010{$name}.php");
+        }
+
+        foreach ($ran as $name => [$body, $state]) {
+            $rows[] = self::row($this->folder->migration($body, "then/2026010{$name}.php"), ['state' => $state]);
+        }
+
+        $this->connections(['default' => self::database($rows, $isBusy ? self::IDLE : '[]')]);
+
+        [$ended, , $err] = $this->type('status', '--check');
+
+        $this->assertSame([$code, $code === ExitCode::Busy ? "\nThis says when the run ends:\n\n  bin/migrations watch\n" : ''], [$ended, $err]);
+        $this->assertSame([ExitCode::Done, ''], [$this->type('status')[0], $this->type('status')[2]]);
+    }
+
+    /** @return iterable<string, array{array<string, string>, array<string, array{string, string}>, bool, ExitCode}> */
+    public static function checks(): iterable
+    {
+        [$a, $b, $c] = ["yield new RawSql('SELECT 1');", "yield new RawSql('SELECT 2');", "yield new RawSql('SELECT 3');"];
+        [$first, $second] = ['1000000_a', '2000000_b'];
+
+        yield 'all of it ran' => [[$first => $a], [$first => [$a, 'done']], false, ExitCode::Done];
+
+        yield 'one is pending' => [[$first => $a, $second => $b], [$first => [$a, 'done']], false, ExitCode::Pending];
+
+        yield 'one has no file' => [[$second => $b], [$first => [$a, 'done'], $second => [$b, 'done']], false, ExitCode::Done];
+
+        yield 'one was edited' => [[$first => $c], [$first => [$a, 'done']], false, ExitCode::Failed];
+
+        yield 'one was edited, and one is pending' => [[$first => $c, $second => $b], [$first => [$a, 'done']], false, ExitCode::Failed];
+
+        yield 'one stopped halfway' => [[$first => $a], [$first => [$a, 'stopped']], false, ExitCode::Failed];
+
+        yield 'a run is going on, with nothing left' => [[$first => $a], [$first => [$a, 'done']], true, ExitCode::Done];
+
+        yield 'a run is going on, and one is pending' => [[$first => $a, $second => $b], [$first => [$a, 'done']], true, ExitCode::Busy];
+
+        yield 'a run is at one' => [[$first => $a], [$first => [$a, 'running']], true, ExitCode::Busy];
+
+        yield 'a run is at one of a newer version of the code' => [[$first => $a], [$first => [$a, 'done'], $second => [$b, 'running']], true, ExitCode::Done];
+
+        yield 'a run is going on, and one was edited' => [[$first => $c], [$first => [$a, 'done']], true, ExitCode::Busy];
+    }
+
+    /**
+     * @param array<string, string> $changes
+     * @param non-empty-string      $message
+     */
+    #[TestWith(['format 2', [], 'A newer release of rak200/migrations made the history `app`.`migrations_history`, and this one does not read it. '])]
+    #[TestWith(['format 1', ['sql' => '{"format":2,"steps":[]}', 'checksum' => 'a'], 'The SQL was recorded in a form that this release of rak200/migrations does not read. A newer one may.'])]
+    public function testAHistoryThatCannotBeReadEndsWithTheSameCommand(string $format, array $changes, string $message): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'), $changes);
+        $this->connections(['default' => self::database([$ran], comment: "rak200/migrations, {$format}")]);
+
+        [$code, $out, $err] = $this->type('status', '--check');
+
+        $this->assertSame([ExitCode::Failed, ''], [$code, $out]);
+        $this->assertStringStartsWith($message, $err);
+        $this->assertStringEndsWith("\n\nWhen it is corrected, type this again:\n\n  bin/migrations status --check\n", $err);
+    }
+
+    #[TestWith(['status'])]
+    #[TestWith(['watch'])]
+    #[TestWith(['cancel'])]
+    public function testWhatTheDriverSaysOfAFailureIsShownWhenAsked(string $verb): void
+    {
+        $this->connections(['test' => "throw new PDOException(\"SQLSTATE[HY000] [1045] Access denied for user 'app'@'10.0.0.7'\\n\\x1B[2K\")"]);
+
+        $this->assertSame([ExitCode::Failed, '', <<<TEXT
+            The connection 'test' failed: SQLSTATE[HY000] [1045].
+
+            This shows what the driver says, which can name the user and the server:
+
+              bin/migrations {$verb} --connection=test --config=migrations.php -v
+
+            TEXT], $this->type($verb, '--connection=test', '--config=migrations.php'));
+
+        $this->assertSame([ExitCode::Failed, '', <<<TEXT
+            The connection 'test' failed: SQLSTATE[HY000] [1045].
+
+            The driver says: SQLSTATE[HY000] [1045] Access denied for user 'app'@'10.0.0.7'
+            \\u{1B}[2K
+
+            When it is corrected, type this again:
+
+              bin/migrations {$verb} -v --connection=test
+
+            TEXT], $this->type($verb, '-v', '--connection=test'));
+    }
+
     #[TestWith(['watch', "No run is going on in db-1/app.\n"])]
     #[TestWith(['cancel', "No run is going on in db-1/app, so nothing was stopped.\n"])]
     public function testWithNoRunThereIsNothingToDo(string $verb, string $out): void
@@ -251,16 +406,17 @@ final class ConsoleTest extends TestCase
         $this->assertCount(100, $this->pauses);
     }
 
-    #[TestWith(['watch'])]
-    #[TestWith(['cancel', '--connection=production'])]
-    public function testAConnectionHasToBeInThePolicyFile(string $verb, string ...$typed): void
+    #[TestWith(['status', ' [--check]'])]
+    #[TestWith(['watch', ''])]
+    #[TestWith(['cancel', '', '--connection=production'])]
+    public function testAConnectionHasToBeInThePolicyFile(string $verb, string $usage, string ...$typed): void
     {
         $this->connections(['ci' => self::server('[]'), 'test' => self::server('[]')]);
 
         $this->assertSame([ExitCode::Usage, '', <<<TEXT
             --connection= has to say one of the connections in the policy file: ci, test.
 
-              bin/migrations {$verb} [--connection=<name>] [--config=<file>]
+              bin/migrations {$verb} [--connection=<name>]{$usage} [-v] [--config=<file>]
 
             TEXT], $this->type($verb, ...$typed));
     }
@@ -380,6 +536,12 @@ final class ConsoleTest extends TestCase
 
         yield 'an option with an empty value' => ['--config needs a value, as in --config=<file>.', 'lint', 'lint', '--config='];
 
+        yield 'an option with a value it does not take' => ['--check takes no value.', 'status [--connection=<name>] [--check] [-v]', 'status', '--check=yes'];
+
+        yield 'an option that takes none, with an empty one' => ['-v takes no value.', 'watch [--connection=<name>] [-v]', 'watch', '-v='];
+
+        yield 'an option that takes none, twice' => ['--check is there twice.', 'status [--connection=<name>] [--check] [-v]', 'status', '--check', '--check'];
+
         yield 'an option twice' => ['--module is there twice.', 'make <name> [--module=<module>]', 'make', 'a', '--module=b', '--module=c'];
 
         yield 'no name' => ['make needs a <name>.', 'make <name> [--module=<module>]', 'make'];
@@ -470,6 +632,51 @@ final class ConsoleTest extends TestCase
     private static function server(string $runs): string
     {
         return "new Connection(new FakePdo('mysql', '12.3.4-MariaDB', ['SELECT CONCAT' => 'db-1/app', 'SELECT l.' => {$runs}]), 'production', 'db-1/app')";
+    }
+
+    /**
+     * The code of a connection to a database with a history.
+     *
+     * @param list<array<string, null|int|string>> $rows
+     */
+    private static function database(array $rows, string $runs = '[]', string $comment = 'rak200/migrations, format 1'): string
+    {
+        $rows = var_export($rows, true);
+
+        return "new Connection(new FakePdo('mysql', '12.3.4-MariaDB', ['SELECT CONCAT' => 'db-1/app', 'SELECT l.' => {$runs}, 'SELECT table_comment' => '{$comment}', 'SELECT EXISTS' => 1, 'SELECT h.*' => {$rows}]), 'production', 'db-1/app')";
+    }
+
+    /**
+     * What the history has of a migration that ran.
+     *
+     * @param array<string, string> $changes
+     *
+     * @return array<string, null|int|string>
+     */
+    private static function row(MigrationFile $file, array $changes = []): array
+    {
+        $recorded = RecordedMigration::fromPlan(new PlannedMigration($file, new Target(new MariaDbDialect('12.3.4'))));
+
+        return $changes + [
+            'id' => 1,
+            'module' => null,
+            'version' => $file->version->value,
+            'name' => $file->name,
+            'direction' => 'up',
+            'state' => 'done',
+            'batch' => 1,
+            'checksum' => $recorded->checksum,
+            'file_checksum' => $recorded->fileChecksum,
+            'dialect' => 'mariadb',
+            'dialect_version' => '12.3.4',
+            'sql' => $recorded->sql,
+            'down_sql' => null,
+            'statements_total' => 1,
+            'statements_done' => 1,
+            'error_code' => null,
+            'started_at' => '2026-12-26 14:18:40.878583',
+            'finished_at' => '2026-12-26 14:18:41.000000',
+        ];
     }
 
     /** Writes the policy of the project. It never connects, as these verbs use no database. */

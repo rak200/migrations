@@ -1,12 +1,13 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last two use a database:
+`vendor/bin/migrations` takes a verb. Only the last three use a database:
 
 | Verb | What it does |
 | --- | --- |
 | [`make <name>`](#make) | writes a new migration, and prints its path |
 | [`sql`](#sql) | prints the SQL of every migration, for one of the servers |
 | [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
+| [`status`](#status) | says which migrations a database has, and which are pending |
 | [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
 | [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
@@ -55,6 +56,18 @@ It finds what [the plan refuses](plan.md#what-it-refuses) in every migration, on
 
 The first two go away with one migration for each change, and one for the rows.
 
+## `status`
+
+```
+vendor/bin/migrations status --connection=production
+```
+
+It says [where each migration stands](status.md#where-a-migration-stands) on a database, and what would stop a run. It writes nothing. With `--check`, [the exit code](status.md#in-a-pipeline) says it too, for a pipeline.
+
+`--connection=` is one of the names of [`connect()`](policy.md#policy). Without it, it is `default`.
+
+When it cannot connect, only the code of the failure shows. `-v` shows the rest of [what the driver says](connection.md#when-it-cannot-connect), which can name the user and the server.
+
 ## `watch` and `cancel`
 
 ```
@@ -64,7 +77,7 @@ vendor/bin/migrations cancel --connection=production
 
 Both are for another terminal, while a run goes on: `watch` shows [what it waits for](runs.md#what-a-run-waits-for), and `cancel` [stops it](runs.md#stopping-a-run). With no run, they say so and exit 0.
 
-`--connection=` is one of the names of [`connect()`](policy.md#policy). Without it, it is `default`.
+`--connection=` and `-v` are as in [`status`](#status).
 
 ## How it ends
 
@@ -73,6 +86,7 @@ Both are for another terminal, while a run goes on: `watch` shows [what it waits
 | 0 | `ExitCode::Done` | done, or nothing to do |
 | 1 | `ExitCode::Failed` | failed, or refused |
 | 2 | `ExitCode::Usage` | typed wrong, such as an option that does not exist: nothing ran |
+| 3 | `ExitCode::Pending` | migrations are pending, and nothing would stop a run. Only `status --check` ends so |
 | 4 | `ExitCode::Busy` | another session is in the way, and nothing is half done: worth another try |
 
 A failure never exits 0. A PHP warning in a file of the project counts as one, such as for a variable that does not exist, and so does a file that calls `exit`. What PHP only deprecates does not.
@@ -88,6 +102,7 @@ What the verbs do is in classes, for a project that already has a console:
 | [`Folders::create()`](migrations.md#folders) | writes a new migration |
 | [`Plan`](plan.md) | holds the statements that `sql` prints |
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
+| [`Status`](status.md#status) | compares the migrations with the history of a database |
 | `Console` | runs the whole command, with `run()` |
 
 `Console` takes two functions to write with, one for what a verb gives and one for what went wrong. A third one, for a test, takes the place of `usleep()`. `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:

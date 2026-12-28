@@ -40,4 +40,10 @@ final class PrintableTest extends TestCase
 
         yield 'bytes that are not UTF-8' => ["caf\xE9\x1B[2K\x9B\r\n\t~ \r", "caf\\xE9\\x1B[2K\\x9B\r\n\t~ \\x0D"];
     }
+
+    public function testALineHasNoOtherLineInIt(): void
+    {
+        $this->assertSame('caf\xE9\u{D}\u{A}\u{9}b', Printable::line("caf\xE9\r\n\tb"));
+        $this->assertSame('é \u{1B}[2K\u{A}\u{A}b', Printable::line("é \x1B[2K\n\nb"));
+    }
 }

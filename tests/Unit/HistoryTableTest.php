@@ -34,6 +34,8 @@ final class HistoryTableTest extends TestCase
 
     private const string PGSQL_COMMENT = "SELECT COALESCE(obj_description(c.oid, 'pg_class'), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ?";
 
+    private const string PGSQL_TABLES = "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')";
+
     /** @param list<string> $asked the schema and the table it looks for */
     #[DataProvider('places')]
     public function testItIsWhereThePolicySays(Engine $engine, Policy $policy, string $database, string $name, array $asked): void
@@ -195,7 +197,32 @@ final class HistoryTableTest extends TestCase
 
         yield 'MariaDB, where a schema is a database' => [Engine::MariaDB, SchemaNames::Database, "{$tables} NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys'))", ["it's_migrations", 'migrations_history']];
 
-        yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' AND NOT (n.nspname = ? AND c.relname = ?))", ['migrations', 'history']];
+        yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, self::PGSQL_TABLES . ' AND NOT (n.nspname = ? AND c.relname = ?))', ['migrations', 'history']];
+    }
+
+    /** @param list<string> $values */
+    #[DataProvider('older')]
+    public function testTablesAreOlderWhenNoHistoryTellsOfThem(Engine $engine, SchemaNames $schemas, string $sql, array $values): void
+    {
+        [$late, $pdo] = self::table($engine, Policy::create()->history('blog'), [$sql => 1], 'db-1/my/app', $schemas);
+        [$none] = self::table($engine, Policy::create()->history('blog'), [$sql => 0], 'db-1/my/app', $schemas);
+
+        $this->assertTrue($late->hasOlderTables());
+        $this->assertSame([[$sql, $values]], self::ran($pdo));
+        $this->assertFalse($none->hasOlderTables());
+    }
+
+    /** @return iterable<string, array{Engine, SchemaNames, string, list<string>}> */
+    public static function older(): iterable
+    {
+        $sql = "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ?) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ?)";
+        $values = ['my/app', 'my/app', 'my/app_migrations', 'rak200/migrations, format %'];
+
+        yield 'MariaDB' => [Engine::MariaDB, SchemaNames::Prefix, $sql, $values];
+
+        yield 'MariaDB, where a schema is a database' => [Engine::MariaDB, SchemaNames::Database, $sql, $values];
+
+        yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, self::PGSQL_TABLES . ") AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'r' AND obj_description(oid, 'pg_class') LIKE ?)", ['rak200/migrations, format %']];
     }
 
     private static function comment(Engine $engine): string

@@ -99,4 +99,4 @@ A trigger or a routine keeps the `sql_mode` it was created with. One that a migr
 
 > The connection 'default' failed: SQLSTATE[HY000] [1045].
 
-The rest is in `getPrevious()`. PostgreSQL's driver gives the same code, `SQLSTATE[08006] [7]`, whatever the cause.
+The rest is in `getPrevious()`, and `-v` shows it in [the command](command.md#status). PostgreSQL's driver gives the same code, `SQLSTATE[08006] [7]`, whatever the cause.

@@ -23,7 +23,7 @@ use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 final class AttemptTest extends TestCase
 {
     #[DataProvider('ends')]
-    public function testAMigrationIsAppliedWhenAllOfItRanAndItWasNotUndone(Direction $direction, State $state, bool $applied): void
+    public function testAMigrationIsAppliedWhenAllOfItRanAndNothingOfItWasUndone(Direction $direction, State $state, bool $applied): void
     {
         $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
 
@@ -37,10 +37,16 @@ final class AttemptTest extends TestCase
 
         yield 'not applied' => [Direction::Up, State::Failed, false];
 
+        yield 'applied in part' => [Direction::Up, State::Stopped, false];
+
         yield 'being applied' => [Direction::Up, State::Running, false];
 
         yield 'undone' => [Direction::Down, State::Done, false];
 
-        yield 'not undone' => [Direction::Down, State::Failed, false];
+        yield 'not undone' => [Direction::Down, State::Failed, true];
+
+        yield 'undone in part' => [Direction::Down, State::Stopped, false];
+
+        yield 'being undone' => [Direction::Down, State::Running, false];
     }
 }

@@ -17,6 +17,9 @@ enum State: string
     /** Every statement ran. */
     case Done = 'done';
 
-    /** A statement failed, or something else did between two. */
+    /** It failed, and left nothing. */
     case Failed = 'failed';
+
+    /** It failed, and a part of it is there, or can be. */
+    case Stopped = 'stopped';
 }

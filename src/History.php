@@ -117,7 +117,8 @@ final readonly class History
      *
      * @param Attempt|MigrationFile $migration the migration, or an earlier attempt when its file is gone
      * @param int                   $batch     the run it is part of
-     * @param RecordedMigration     $recorded  what it runs
+     * @param RecordedMigration     $recorded  what applies the migration. To undo one, what was recorded when
+     *                                         it was applied
      * @param null|string           $downSql   what undoes it, as JSON, or null when nothing does
      * @param list<string>          $flags     what the run was given that changes what it may do, such as
      *                                         a rule that is off
@@ -173,22 +174,29 @@ final readonly class History
      * Ends an attempt: done, or failed when there is an error. Of the error it keeps the code alone, since
      * the message can have the values of a row in it.
      *
-     * @param int $done         how many of its statements ran
-     * @param int $milliseconds how long it took
+     * @param int  $done         how many of its statements ran
+     * @param int  $milliseconds how long it took
+     * @param bool $stopped      whether a part of what failed is there, or can be
      *
      * @throws HistoryException when the attempt is not running
      */
-    public function finish(int $attempt, int $done, int $milliseconds, ?Throwable $error = null): void
+    public function finish(int $attempt, int $done, int $milliseconds, ?Throwable $error = null, bool $stopped = false): void
     {
         // MariaDB gives one SQLSTATE to a wait for a lock and to a column with no default, and a number to each.
         $code = $error instanceof PDOException
             ? $error->errorInfo[$this->database->target->engine === Engine::MariaDB ? 1 : 0] ?? null
             : null;
 
+        $state = match (true) {
+            $error === null => State::Done,
+            $stopped => State::Stopped,
+            default => State::Failed,
+        };
+
         $this->update(
             $attempt,
             "state = ?, statements_done = ?, duration_ms = ?, error_code = ?, finished_at = {$this->now}",
-            ($error === null ? State::Done : State::Failed)->value,
+            $state->value,
             $done,
             $milliseconds,
             is_scalar($code) ? (string) $code : null
