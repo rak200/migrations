@@ -17,6 +17,7 @@ $plan = new Plan($target, $folders->migrations());
 foreach ($plan->migrations as $migration) {
     $migration->file;          // the MigrationFile
     $migration->inTransaction; // whether a failure undoes all of it
+    $migration->statements();  // the statements of all its steps
 
     foreach ($migration->steps as $step) {
         $step->source; // the builder or the RawSql, as the migration gave it
@@ -30,7 +31,9 @@ foreach ($plan->migrations as $migration) {
 }
 ```
 
-`$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. On PostgreSQL every migration runs in a transaction. On MariaDB only one whose steps are all builders that read or write rows does, since a change to a table commits by itself, and raw SQL can be one.
+`$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. A fourth, `$transactionless`, takes the names of the [tables with no transactions](migrate.md#tables-with-no-transactions) on the server, which decide on MariaDB what [runs in a transaction](migrate.md#in-a-transaction-or-not).
+
+A run makes its own plan, of what is pending. [`Runner::plan()`](migrate.md#runner) gives it.
 
 The parts of a plan are a `PlannedMigration` for each file, a `PlannedStep` for each step, and sql-builder's `PreparedStatement` for each statement. A step can have several: PostgreSQL creates a table and its index in two.
 
@@ -45,6 +48,8 @@ An `InvalidMigrationException` names the file and the step, counted from 1, and 
 | a `?` or a `:name` that no value goes with, which PDO would wait for | bind it with a builder, or write `??` for PostgreSQL's `?` operator |
 | `Expr::param()` with no value, which would write `NULL` | give the value, or `null` itself |
 | `concurrently()` on PostgreSQL, for now: when it fails, an invalid index stays behind | build the index without it |
+| raw SQL that opens or ends a transaction, such as `COMMIT` or MariaDB's `SET autocommit`: the run does that, [with its history](migrate.md#what-a-migration-finds-set) | leave it out. A `SAVEPOINT` passes |
+| `LOCK TABLES` on MariaDB, after which the session can use no other table, the history included | leave it out |
 | anything that is not a step, such as a string | use a builder or a `RawSql` |
 
 It refuses to drop, rename or truncate too, as the next section says. It looks for no other mistake in raw SQL: the server finds those when it runs.

@@ -18,12 +18,15 @@ use Rak200\Migrations\Rule;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
 
+use function array_map;
 use function array_slice;
 
 /**
  * What it asks and runs. That the servers then do what it is for is for the database group to prove.
  *
  * @internal
+ *
+ * @phpstan-import-type Answer from FakePdo
  */
 #[CoversClass(HistoryTable::class)]
 final class HistoryTableTest extends TestCase
@@ -71,7 +74,7 @@ final class HistoryTableTest extends TestCase
         $this->assertTrue(self::table($engine, Policy::create(), [self::comment($engine) => self::OURS])[0]->exists());
     }
 
-    #[DataProvider('others')]
+    #[DataProvider('strangers')]
     public function testItRefusesATableItDoesNotRead(string $comment, string $message): void
     {
         [$table, $pdo] = self::table(Engine::MariaDB, Policy::create(), [self::MARIADB_COMMENT => $comment]);
@@ -89,7 +92,7 @@ final class HistoryTableTest extends TestCase
     }
 
     /** @return iterable<string, array{string, string}> */
-    public static function others(): iterable
+    public static function strangers(): iterable
     {
         yield 'of a newer release' => ['rak200/migrations, format 2', 'A newer release of rak200/migrations made the history `app`.`migrations_history`, and this one does not read it. Update it in this project.'];
 
@@ -131,14 +134,6 @@ final class HistoryTableTest extends TestCase
         $this->assertCount(1, self::ran($pdo));
     }
 
-    /** @return iterable<string, array{Engine}> */
-    public static function engines(): iterable
-    {
-        foreach (Engine::cases() as $engine) {
-            yield $engine->name => [$engine];
-        }
-    }
-
     public function testItIsMadeOnMariaDb(): void
     {
         [$table, $pdo] = self::table(Engine::MariaDB, Policy::create());
@@ -174,6 +169,32 @@ final class HistoryTableTest extends TestCase
         $this->assertStringContainsString("WHERE nspname = 'blog') THEN\n        CREATE SCHEMA \"blog\";\n", $made);
         $this->assertStringContainsString("CREATE TABLE \"blog\".\"history\" (\n", $made);
         $this->assertStringContainsString("COMMENT ON TABLE \"blog\".\"history\" IS 'rak200/migrations, format 1';", $made);
+    }
+
+    /** @param string $refused how the statement starts that the server refuses */
+    #[DataProvider('makings')]
+    public function testWhenTheServerRefusesToMakeItItSaysWhy(Engine $engine, string $refused): void
+    {
+        $denied = FakePdo::error('42000', 1142, "Denied.\x1B[2K");
+        [$table] = self::table($engine, Policy::create()->history(ownDatabase: true), [$refused => $denied]);
+
+        try {
+            $table->create();
+            $this->fail('It was made.');
+        } catch (HistoryException $error) {
+            $this->assertSame("The history {$table->name} cannot be made, and without it nothing runs. The server says: Denied.\\u{1B}[2K", $error->getMessage());
+            $this->assertSame($denied, $error->getPrevious());
+        }
+    }
+
+    /** @return iterable<string, array{Engine, string}> */
+    public static function makings(): iterable
+    {
+        yield 'its database' => [Engine::MariaDB, 'CREATE DATABASE'];
+
+        yield 'the table' => [Engine::MariaDB, 'CREATE TABLE'];
+
+        yield 'the table, on PostgreSQL' => [Engine::PostgreSQL, 'DO $$'];
     }
 
     /** @param list<string> $values */
@@ -225,6 +246,62 @@ final class HistoryTableTest extends TestCase
         yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, self::PGSQL_TABLES . ") AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'r' AND obj_description(oid, 'pg_class') LIKE ?)", ['rak200/migrations, format %']];
     }
 
+    #[DataProvider('engines')]
+    public function testItSaysWhetherThereAreTablesWhereANewOneWouldGo(Engine $engine): void
+    {
+        $sql = match ($engine) {
+            Engine::MariaDB => "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = DATABASE() AND table_comment NOT LIKE ?)",
+            Engine::PostgreSQL => self::PGSQL_TABLES . " AND n.nspname = current_schema() AND COALESCE(obj_description(c.oid, 'pg_class'), '') NOT LIKE ?)",
+        };
+        [$some, $pdo] = self::table($engine, Policy::create()->history(ownDatabase: true), [$sql => 1]);
+        [$none] = self::table($engine, Policy::create(), [$sql => 0]);
+
+        $this->assertTrue($some->hasTables());
+        $this->assertSame([[$sql, ['rak200/migrations, format %']]], self::ran($pdo));
+        $this->assertFalse($none->hasTables());
+    }
+
+    /** @return iterable<string, array{Engine}> */
+    public static function engines(): iterable
+    {
+        foreach (Engine::cases() as $engine) {
+            yield $engine->name => [$engine];
+        }
+    }
+
+    /** @param list<string> $values */
+    #[DataProvider('others')]
+    public function testItFindsTheOtherHistoriesOfTheDatabase(Engine $engine, string $sql, array $values, string $name): void
+    {
+        [$table, $pdo] = self::table($engine, Policy::create()->history('blog'), [$sql => [['place' => 'my', 'name' => 'old`"history']]]);
+
+        $others = $table->others();
+
+        $this->assertSame([[$sql, $values]], self::ran($pdo));
+        $this->assertSame([$name], array_map(static fn (HistoryTable $other): string => $other->name, $others));
+        // It is read where it is.
+        $this->assertFalse($others[0]->exists());
+        $this->assertSame([self::comment($engine), ['my', 'old`"history']], self::ran($pdo)[1]);
+    }
+
+    /** @return iterable<string, array{Engine, string, list<string>, string}> */
+    public static function others(): iterable
+    {
+        yield 'MariaDB' => [
+            Engine::MariaDB,
+            'SELECT table_schema AS place, table_name AS name FROM information_schema.tables WHERE table_comment = ? AND NOT (table_schema = ? AND table_name = ?) AND table_schema IN (?, ?)',
+            [self::OURS, 'app', 'blog_history', 'app', 'app_migrations'],
+            '`my`.`old``"history`',
+        ];
+
+        yield 'PostgreSQL' => [
+            Engine::PostgreSQL,
+            "SELECT n.nspname AS place, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE obj_description(c.oid, 'pg_class') = ? AND NOT (n.nspname = ? AND c.relname = ?) AND c.relkind = 'r' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')",
+            [self::OURS, 'blog', 'history'],
+            '"my"."old`""history"',
+        ];
+    }
+
     private static function comment(Engine $engine): string
     {
         return match ($engine) {
@@ -234,7 +311,7 @@ final class HistoryTableTest extends TestCase
     }
 
     /**
-     * @param array<string, bool|int|PDOException|string> $answers
+     * @param array<string, Answer> $answers
      *
      * @return array{HistoryTable, FakePdo}
      */
@@ -253,6 +330,6 @@ final class HistoryTableTest extends TestCase
     /** @return list<array{string, list<null|int|string>}> what ran since the connection was set */
     private static function ran(FakePdo $pdo): array
     {
-        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 3 : 2);
+        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 4 : 3);
     }
 }

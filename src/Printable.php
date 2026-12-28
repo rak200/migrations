@@ -41,4 +41,10 @@ final readonly class Printable
     {
         return Regex::replaceCallback('/[\t\r\n]/', static fn (array $match): string => sprintf('\u{%X}', ord($match[0])), self::text($text));
     }
+
+    /** Which migration it is, on one line, such as `blog/20261216143000_create_plans`. */
+    public static function name(Attempt|MigrationFile $migration): string
+    {
+        return self::line(($migration->module === null ? '' : "{$migration->module}/") . "{$migration->version}_{$migration->name}");
+    }
 }

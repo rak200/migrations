@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations;
 
+use PDO;
 use PDOException;
 use Rak200\Migrations\Exception\HistoryException;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\Utils\Arr;
 use Rak200\Utils\Str;
 
 /**
@@ -126,12 +128,17 @@ final readonly class HistoryTable
 
     private string $table;
 
-    /** It asks the server nothing yet. */
+    /**
+     * It asks the server nothing yet.
+     *
+     * @param null|array{string, string} $place the schema and the name of another one than the policy says
+     */
     public function __construct(
         private Database $database,
-        private Policy $policy
+        private Policy $policy,
+        ?array $place = null
     ) {
-        [$this->schema, $this->table] = match ($database->target->engine) {
+        [$this->schema, $this->table] = $place ?? match ($database->target->engine) {
             Engine::MariaDB => [self::application($database) . ($policy->historyOwnDatabase ? '_migrations' : ''), "{$policy->history}_history"],
             Engine::PostgreSQL => [$policy->history, 'history'],
         };
@@ -173,8 +180,8 @@ final readonly class HistoryTable
     /**
      * Makes it, unless it is there. On MariaDB, that commits a transaction that is open.
      *
-     * @throws HistoryException when a newer release made it, or it is a table of something else
-     * @throws PDOException     when the server refuses, such as to a user who cannot make tables
+     * @throws HistoryException when a newer release made it, it is a table of something else, or the server
+     *                          refuses to make it, such as for a user who cannot make tables
      */
     public function create(): void
     {
@@ -182,14 +189,18 @@ final readonly class HistoryTable
             return;
         }
 
-        if ($this->database->target->engine === Engine::MariaDB && $this->policy->historyOwnDatabase) {
-            $this->database->run("CREATE DATABASE IF NOT EXISTS {$this->database->target->dialect->quoteSingleIdentifier($this->schema)} CHARACTER SET utf8mb4");
-        }
+        try {
+            if ($this->database->target->engine === Engine::MariaDB && $this->policy->historyOwnDatabase) {
+                $this->database->run("CREATE DATABASE IF NOT EXISTS {$this->database->target->dialect->quoteSingleIdentifier($this->schema)} CHARACTER SET utf8mb4");
+            }
 
-        $this->database->run(Str::format(match ($this->database->target->engine) {
-            Engine::MariaDB => self::MARIADB,
-            Engine::PostgreSQL => self::POSTGRESQL,
-        }, $this->name, self::COMMENT . self::FORMAT, $this->schema));
+            $this->database->run(Str::format(match ($this->database->target->engine) {
+                Engine::MariaDB => self::MARIADB,
+                Engine::PostgreSQL => self::POSTGRESQL,
+            }, $this->name, self::COMMENT . self::FORMAT, $this->schema));
+        } catch (PDOException $error) {
+            throw new HistoryException("The history {$this->name} cannot be made, and without it nothing runs. The server says: " . Printable::text($error->getMessage()), previous: $error);
+        }
     }
 
     /** Whether the application has no table, so that nothing is left of what the history says. */
@@ -230,6 +241,50 @@ final readonly class HistoryTable
                 $ours,
             ],
         })->fetchColumn();
+    }
+
+    /**
+     * Whether there are tables where a new one would go: in this database on MariaDB, and in the first
+     * schema of the search path on PostgreSQL. A history does not count.
+     */
+    public function hasTables(): bool
+    {
+        return (bool) $this->database->run(match ($this->database->target->engine) {
+            Engine::MariaDB => 'SELECT EXISTS (SELECT 1 FROM ' . self::MARIADB_TABLES . ' AND table_schema = DATABASE() AND table_comment NOT LIKE ?)',
+            Engine::PostgreSQL => 'SELECT EXISTS (SELECT 1 FROM ' . self::POSTGRESQL_TABLES . " AND n.nspname = current_schema() AND COALESCE(obj_description(c.oid, 'pg_class'), '') NOT LIKE ?)",
+        }, self::COMMENT . '%')->fetchColumn();
+    }
+
+    /**
+     * The other histories of the same database that this release and this user can read: those of other
+     * projects, and the one of this project, where its policy gave the history another place.
+     *
+     * @return list<self>
+     */
+    public function others(): array
+    {
+        $application = self::application($this->database);
+
+        /** @var list<array{place: string, name: string}> $tables */
+        $tables = $this->database->run(...match ($this->database->target->engine) {
+            // It lists no table that the user has no right to.
+            Engine::MariaDB => [
+                'SELECT table_schema AS place, table_name AS name FROM information_schema.tables WHERE table_comment = ? AND NOT (table_schema = ? AND table_name = ?) AND table_schema IN (?, ?)',
+                self::COMMENT . self::FORMAT,
+                $this->schema,
+                $this->table,
+                $application,
+                "{$application}_migrations",
+            ],
+            Engine::PostgreSQL => [
+                "SELECT n.nspname AS place, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE obj_description(c.oid, 'pg_class') = ? AND NOT (n.nspname = ? AND c.relname = ?) AND c.relkind = 'r' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')",
+                self::COMMENT . self::FORMAT,
+                $this->schema,
+                $this->table,
+            ],
+        })->fetchAll(PDO::FETCH_ASSOC);
+
+        return Arr::map($tables, fn (array $table): self => new self($this->database, $this->policy, [$table['place'], $table['name']]));
     }
 
     /**

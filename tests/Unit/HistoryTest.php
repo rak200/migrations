@@ -26,6 +26,7 @@ use Rak200\Migrations\Rule;
 use Rak200\Migrations\State;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
+use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\Migrations\Version;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
@@ -35,18 +36,22 @@ use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use RuntimeException;
 use Throwable;
 
+use function array_keys;
 use function array_map;
 use function array_slice;
 use function array_values;
 use function getenv;
 use function gethostname;
 use function putenv;
+use function str_replace;
 
 /**
  * What it asks and runs, and what it makes of the answers. That the servers keep it is for the database
  * group to prove.
  *
  * @internal
+ *
+ * @phpstan-import-type Answer from FakePdo
  */
 #[CoversClass(History::class)]
 final class HistoryTest extends TestCase
@@ -68,8 +73,12 @@ final class HistoryTest extends TestCase
     /** @var array<string, false|string> */
     private array $environment = [];
 
+    private TemporaryFolder $folder;
+
     protected function setUp(): void
     {
+        $this->folder = new TemporaryFolder();
+
         foreach (['LOGNAME', 'USERNAME'] as $name) {
             $this->environment[$name] = getenv($name);
         }
@@ -77,6 +86,8 @@ final class HistoryTest extends TestCase
 
     protected function tearDown(): void
     {
+        $this->folder->remove();
+
         foreach ($this->environment as $name => $value) {
             putenv($value === false ? $name : "{$name}={$value}");
         }
@@ -284,6 +295,98 @@ final class HistoryTest extends TestCase
         $this->assertCount(1, $history->attempts());
     }
 
+    #[DataProvider('engines')]
+    public function testTablesThatNoHistoryTellsOfAreADoubt(Engine $engine): void
+    {
+        [$history, $pdo] = self::history($engine);
+
+        $this->assertSame('The database has tables, and no history of what made them, so nothing says which of these migrations it has already.', $history->doubt([]));
+        $this->assertCount(1, self::ran($pdo));
+    }
+
+    #[DataProvider('engines')]
+    public function testWithNoTableWhereANewOneWouldGoThereIsNoDoubt(Engine $engine): void
+    {
+        [$history, $pdo] = self::history($engine, others: false);
+
+        $this->assertNull($history->doubt([]));
+        $this->assertCount(2, self::ran($pdo), 'It looks for no other history.');
+    }
+
+    /** @return iterable<string, array{Engine}> */
+    public static function engines(): iterable
+    {
+        foreach (Engine::cases() as $engine) {
+            yield $engine->name => [$engine];
+        }
+    }
+
+    /**
+     * @param list<array<string, null|int|string>> $rows what the other history has
+     */
+    #[DataProvider('doubts')]
+    public function testAnotherHistoryWithTheSameMigrationIsADoubt(array $rows, bool $isDoubt): void
+    {
+        $history = self::beside(['old_history' => $rows]);
+
+        $this->assertSame(
+            $isDoubt ? 'The history `app`.`migrations_history` has nothing, and `app`.`old_history`, in the same database, says that blog/20261226120000_add_plans ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table.' : null,
+            $history->doubt([$this->addPlans('shop'), $this->addPlans('blog')])
+        );
+    }
+
+    /** @return iterable<string, array{list<array<string, null|int|string>>, bool}> */
+    public static function doubts(): iterable
+    {
+        $same = self::plans('INT');
+
+        yield 'it ran there' => [[self::row(['version' => '20250101000000']), self::row($same)], true];
+
+        yield 'it was to be undone there, and that failed' => [[self::row($same + ['direction' => 'down', 'state' => 'failed'])], true];
+
+        yield 'nothing did' => [[], false];
+
+        yield 'another did, with that name' => [[self::row(self::plans('BIGINT'))], false];
+
+        yield 'it did with another name' => [[self::row($same + ['name' => 'plans'])], false];
+
+        yield 'it did in another module' => [[self::row($same + ['module' => 'wiki'])], false];
+
+        yield 'it failed there' => [[self::row($same + ['state' => 'failed'])], false];
+
+        yield 'it was undone there' => [[self::row($same + ['direction' => 'down'])], false];
+
+        yield 'it had no statement' => [[self::row($same + ['statements_total' => 0])], false];
+    }
+
+    /** @param list<array<string, null|int|string>>|PDOException $rows */
+    #[DataProvider('unreadableOthers')]
+    public function testAnotherHistoryThatCannotBeReadIsPassedOver(array|PDOException $rows): void
+    {
+        $same = self::row(self::plans('INT'));
+
+        $this->assertNull(self::beside(['other_history' => $rows])->doubt([$this->addPlans('blog')]));
+        $this->assertStringContainsString('`app`.`old_history`', (string) self::beside(['other_history' => $rows, 'old_history' => [$same]])->doubt([$this->addPlans('blog')]));
+    }
+
+    /** @return iterable<string, array{list<array<string, null|int|string>>|PDOException}> */
+    public static function unreadableOthers(): iterable
+    {
+        yield 'the server refuses' => [self::error('42000', 1142)];
+
+        yield 'a row that someone wrote' => [[self::row(['state' => 'ok'])]];
+
+        yield 'the SQL of a newer release' => [[self::row(['sql' => '{"format":2,"steps":[]}'])]];
+    }
+
+    public function testARunHasTheNumberAfterTheLast(): void
+    {
+        [$history, $pdo] = self::history(Engine::PostgreSQL, [$sql = 'SELECT COALESCE(MAX(batch), 0) + 1 FROM "migrations"."history"' => 5]);
+
+        $this->assertSame(5, $history->nextBatch());
+        $this->assertSame([[$sql, []]], self::ran($pdo));
+    }
+
     public function testItAddsAnAttemptThatIsRunning(): void
     {
         putenv('LOGNAME=deployer');
@@ -408,6 +511,37 @@ final class HistoryTest extends TestCase
         yield 'how it ended' => [self::MARIADB_FINISH, 'finish'];
     }
 
+    /** @return array{sql: string, checksum: string} what is recorded of a migration that made a table */
+    private static function plans(string $type): array
+    {
+        $steps = [[new PreparedStatement("CREATE TABLE plans (id {$type})", [])]];
+
+        return ['sql' => RecordedSql::encode($steps), 'checksum' => RecordedSql::checksum($steps)];
+    }
+
+    /** A migration of a module, which makes a table. */
+    private function addPlans(string $module): MigrationFile
+    {
+        return new MigrationFile($this->folder->migration("yield new RawSql('CREATE TABLE plans (id INT)');", "{$module}/20261226120000_add_plans.php")->path, $module);
+    }
+
+    /**
+     * The history of a project whose database has tables, and other histories beside it.
+     *
+     * @param non-empty-array<string, list<array<string, null|int|string>>|PDOException> $others the rows of each one, by the name of its table
+     */
+    private static function beside(array $others): History
+    {
+        $answers = ['SELECT table_schema AS place' => array_map(static fn (string $name): array => ['place' => 'app', 'name' => $name], array_keys($others))];
+
+        foreach ($others as $name => $rows) {
+            $answers[str_replace('migrations_history', $name, self::MARIADB_READ)] = $rows;
+        }
+
+        // It has no table that is older than those histories.
+        return self::history(Engine::MariaDB, $answers + ["SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ?)" => false])[0];
+    }
+
     private static function read(Engine $engine): string
     {
         return $engine === Engine::MariaDB ? self::MARIADB_READ : self::PGSQL_READ;
@@ -456,8 +590,8 @@ final class HistoryTest extends TestCase
     }
 
     /**
-     * @param array<string, bool|int|list<array<string, mixed>>|string> $answers
-     * @param bool                                                      $others  whether the database has other tables
+     * @param array<string, Answer> $answers
+     * @param bool                  $others  whether the database has other tables
      *
      * @return array{History, FakePdo}
      */
@@ -480,6 +614,6 @@ final class HistoryTest extends TestCase
     /** @return list<array{string, list<null|int|string>}> what ran since the connection was set */
     private static function ran(FakePdo $pdo): array
     {
-        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 3 : 2);
+        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 4 : 3);
     }
 }

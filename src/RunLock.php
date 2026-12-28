@@ -87,13 +87,19 @@ final readonly class RunLock
         }, $this->name)->fetchColumn();
 
         if (!$taken) {
-            $run = $this->holder();
-
-            throw new BusyException(
-                "Another run is going on in {$this->database->name}, so nothing ran. "
-                . ($run === null ? 'It has just ended.' : "It is of {$run->owner()}.")
-            );
+            throw $this->busy();
         }
+    }
+
+    /** What to throw where another run is going on. It says whose that one is. */
+    public function busy(): BusyException
+    {
+        $run = $this->holder();
+
+        return new BusyException(
+            "Another run is going on in {$this->database->name}, so nothing ran. "
+            . ($run === null ? 'It has just ended.' : "It is of {$run->owner()}.")
+        );
     }
 
     /** Frees the lock. The end of the session does too. */

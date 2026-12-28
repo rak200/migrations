@@ -114,14 +114,6 @@ final class DatabaseTest extends DatabaseTestCase
         $policy->connection();
     }
 
-    /** @return iterable<string, array{Engine}> */
-    public static function engines(): iterable
-    {
-        foreach (Engine::cases() as $engine) {
-            yield $engine->name => [$engine];
-        }
-    }
-
     #[DataProvider('limits')]
     public function testTheServerTakesTheLimits(Engine $engine, string $limit, string $settings): void
     {

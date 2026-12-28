@@ -86,6 +86,14 @@ final class RunLockTest extends TestCase
         $lock->take();
     }
 
+    public function testItSaysThatAnotherRunIsGoingOnAndTakesNothing(): void
+    {
+        [$lock, $pdo] = self::lock(Engine::MariaDB, [self::MARIADB_HOLDER => [self::IDLE]]);
+
+        $this->assertSame('Another run is going on in db-1/app, so nothing ran. It is of deployer from 10.0.0.5, in session 61.', $lock->busy()->getMessage());
+        $this->assertCount(1, self::ran($pdo));
+    }
+
     public function testWithTheRuleOffThereIsNoLock(): void
     {
         $policy = Policy::create()->turnOffIn('ci', Rule::OneRun);
@@ -186,6 +194,6 @@ final class RunLockTest extends TestCase
     /** @return list<array{string, list<null|int|string>}> what ran after the connection was set */
     private static function ran(FakePdo $pdo): array
     {
-        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 3 : 2);
+        return array_slice($pdo->ran, $pdo->getAttribute(FakePdo::ATTR_DRIVER_NAME) === 'mysql' ? 4 : 3);
     }
 }

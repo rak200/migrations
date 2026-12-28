@@ -33,6 +33,9 @@ final class FakePdo extends PDO
     /** @var list<array{mixed, int}> each value that was bound before a statement ran, and its type */
     public array $bound = [];
 
+    /** @var list<bool|PDOException> what comes after the first result of a statement: whether there is one more, or an error */
+    public array $results = [];
+
     public function __construct(
         private readonly string $driver,
         private readonly string $version,
@@ -161,6 +164,17 @@ final class FakePdo extends PDO
             public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
             {
                 return is_array($this->answer) && $mode === PDO::FETCH_ASSOC ? $this->answer : throw new LogicException('The answer is no rows, or was asked for in another way.');
+            }
+
+            public function nextRowset(): bool
+            {
+                if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql') {
+                    throw new LogicException('Only the driver of MariaDB has it.');
+                }
+
+                $result = array_shift($this->pdo->results) ?? false;
+
+                return $result instanceof PDOException ? throw $result : $result;
             }
 
             public function rowCount(): int

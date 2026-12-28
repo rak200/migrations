@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Integration;
 
+use Closure;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Engine;
 
+use function array_values;
 use function getenv;
 use function preg_replace;
+use function usleep;
 
 /**
  * A test that runs on MariaDB and PostgreSQL, in the `database` group.
@@ -20,6 +23,14 @@ use function preg_replace;
  */
 abstract class DatabaseTestCase extends TestCase
 {
+    /** @return iterable<string, array{Engine}> */
+    final public static function engines(): iterable
+    {
+        foreach (Engine::cases() as $engine) {
+            yield $engine->name => [$engine];
+        }
+    }
+
     /**
      * The connection prepares on the server, as a run will. It waits 5 s for a lock, so that a test
      * with a transaction left open fails, and does not hang.
@@ -70,5 +81,33 @@ abstract class DatabaseTestCase extends TestCase
         }
 
         return $database === null ? $dsn : (string) preg_replace('~dbname=[^;]+~', "dbname={$database}", $dsn);
+    }
+
+    /** @return list<mixed> the one column of a query */
+    final protected static function values(PDO $pdo, string $sql): array
+    {
+        $rows = $pdo->query($sql);
+
+        self::assertNotFalse($rows);
+
+        return array_values($rows->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    /**
+     * Whether something is so within 5 s.
+     *
+     * @param Closure(): bool $is
+     */
+    final protected static function soon(Closure $is): bool
+    {
+        for ($i = 0; $i < 250; ++$i) {
+            if ($is()) {
+                return true;
+            }
+
+            usleep(20_000);
+        }
+
+        return false;
     }
 }

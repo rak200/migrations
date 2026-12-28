@@ -27,6 +27,13 @@ use function var_export;
  */
 final readonly class Database
 {
+    /**
+     * How many warnings MariaDB keeps of a statement. One of them can say that rows stay of what failed.
+     *
+     * @internal
+     */
+    public const int WARNINGS = 64;
+
     /** How long, in seconds, a transaction can do nothing before the server ends it, with its locks. */
     private const int IDLE_TRANSACTION = 30;
 
@@ -47,6 +54,9 @@ final readonly class Database
 
     /** How long a statement waits for a lock on this connection. */
     public LockTimeout $lockTimeout;
+
+    /** @var list<array{string, list<string>}> the statements that set the connection, with their values */
+    private array $settings;
 
     /**
      * Asks the server which database it is, and only then sets the connection. It writes nothing.
@@ -97,10 +107,24 @@ final readonly class Database
             );
         }
 
-        match ($this->target->engine) {
-            Engine::MariaDB => $this->setMariaDb(!Arr::contains($off, Rule::StrictMode)),
-            Engine::PostgreSQL => $this->setPostgreSql($policy->searchPath),
+        $this->settings = match ($this->target->engine) {
+            Engine::MariaDB => $this->forMariaDb(!Arr::contains($off, Rule::StrictMode)),
+            Engine::PostgreSQL => $this->forPostgreSql($policy->searchPath),
         };
+        $this->set();
+    }
+
+    /**
+     * Sets the connection. A run does it again before each migration, so that none gets what the one
+     * before it changed.
+     *
+     * @internal
+     */
+    public function set(): void
+    {
+        foreach ($this->settings as [$sql, $values]) {
+            $this->run($sql, ...$values);
+        }
     }
 
     /**
@@ -117,19 +141,24 @@ final readonly class Database
     }
 
     /**
-     * Runs one statement of a migration, with each value in its own type.
+     * Runs one statement of a migration to its end, with each value in its own type.
      *
      * @internal
      */
-    public function execute(PreparedStatement $statement): PDOStatement
+    public function execute(PreparedStatement $statement): void
     {
         $prepared = $statement->bindTo($this->pdo->prepare($statement->sql));
         $prepared->execute();
 
-        return $prepared;
+        // A procedure or a block gives its first rows and goes on. PDO tells that it failed later only when
+        // what comes after them is asked for. The driver of PostgreSQL has no such method, nor the need.
+        while ($this->target->engine === Engine::MariaDB && $prepared->nextRowset()) {
+            continue;
+        }
     }
 
-    private function setMariaDb(bool $strict): void
+    /** @return list<array{string, list<string>}> */
+    private function forMariaDb(bool $strict): array
     {
         // All of sql_mode, since other parts of it change how a statement is read. It is MariaDB's own but
         // for STRICT_TRANS_TABLES, which on a table with no transactions looks at the first row alone.
@@ -145,26 +174,40 @@ final readonly class Database
         $table = $this->lockTimeout->seconds ?? 31536000;
         $row = $this->lockTimeout->seconds ?? 100000000;
 
-        $this->run(
-            "SET NAMES {$names}, autocommit = 1, sql_mode = '{$mode}', "
-            . "lock_wait_timeout = {$table}, innodb_lock_wait_timeout = {$row}, "
-            . 'idle_transaction_timeout = ' . self::IDLE_TRANSACTION . ', wait_timeout = ' . self::IDLE_SESSION
-        );
+        return [
+            [
+                "SET NAMES {$names}, autocommit = 1, sql_mode = '{$mode}', foreign_key_checks = 1, unique_checks = 1, "
+                . "check_constraint_checks = 1, lock_wait_timeout = {$table}, innodb_lock_wait_timeout = {$row}, "
+                . 'idle_transaction_timeout = ' . self::IDLE_TRANSACTION . ', wait_timeout = ' . self::IDLE_SESSION
+                . ', max_error_count = ' . self::WARNINGS,
+                [],
+            ],
+            // Where a table with no database is looked for.
+            ['USE ' . $this->target->dialect->quoteSingleIdentifier(Str::after($this->name, '/')), []],
+        ];
     }
 
-    /** @param list<string> $path */
-    private function setPostgreSql(array $path): void
+    /**
+     * @param list<string> $path
+     *
+     * @return list<array{string, list<string>}>
+     */
+    private function forPostgreSql(array $path): array
     {
-        $this->run(
+        $quote = $this->target->dialect->quoteSingleIdentifier(...);
+
+        return [[
             "SELECT set_config('client_encoding', 'UTF8', false), set_config('standard_conforming_strings', 'on', false), "
-            . "set_config('search_path', COALESCE(?, current_setting('search_path')), false), set_config('lock_timeout', ?, false), "
+            . "set_config('search_path', ?, false), set_config('lock_timeout', ?, false), "
             . "set_config('idle_in_transaction_session_timeout', ?, false), set_config('idle_session_timeout', ?, false)",
-            $path === [] ? null : Str::join(Arr::map($path, $this->target->dialect->quoteSingleIdentifier(...)), ', '),
-            // Nought is no limit here.
-            ($this->lockTimeout->seconds ?? 0) . 's',
-            self::IDLE_TRANSACTION . 's',
-            self::IDLE_SESSION . 's'
-        );
+            [
+                $path === [] ? $this->ask("SELECT current_setting('search_path')") : Str::join(Arr::map($path, $quote), ', '),
+                // Nought is no limit here.
+                ($this->lockTimeout->seconds ?? 0) . 's',
+                self::IDLE_TRANSACTION . 's',
+                self::IDLE_SESSION . 's',
+            ],
+        ]];
     }
 
     /** The one value a query gives, as text. */

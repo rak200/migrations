@@ -33,7 +33,7 @@ $database->environment; // the one that the Connection says
 $database->lockTimeout; // how long a statement waits for a lock on it
 ```
 
-A third argument takes the place of the [limit of the policy](runs.md#waiting-for-a-lock) on this connection. `run()` and `execute()`, with which the library runs its statements, are internal, and can change in any release.
+A third argument takes the place of the [limit of the policy](runs.md#waiting-for-a-lock) on this connection. `set()`, which makes the settings again, and `run()` and `execute()`, with which the library runs its statements, are internal, and can change in any release.
 
 It refuses:
 
@@ -83,9 +83,13 @@ And some names change: a container gets another hostname each time it is created
 | both | a [limit on the wait for a lock](runs.md#waiting-for-a-lock) | a change that waits for a table does not stop the site for long |
 | both | a transaction that does nothing ends after 30 s, and a session after 10 minutes | a runner that hangs does not keep its locks |
 | MariaDB | `autocommit` on | what runs outside a transaction is kept |
+| MariaDB | the checks of foreign keys, unique keys and constraints on | no row passes that breaks one |
 | MariaDB | `sql_mode`, with `STRICT_ALL_TABLES`, `ERROR_FOR_DIVISION_BY_ZERO`, `NO_AUTO_CREATE_USER` and `NO_ENGINE_SUBSTITUTION` alone | a value that does not fit is refused, and a string or a quote is read in one way |
+| MariaDB | `max_error_count` to 64 | there is room for the warning that [rows stay](migrate.md#tables-with-no-transactions) of what failed |
 | PostgreSQL | `standard_conforming_strings` on | a backslash in a string is only that |
 | PostgreSQL | `search_path`, when the policy has a [`searchPath()`](policy.md#policy) | a name with no schema is looked for in the same place everywhere |
+
+A run makes all of it again before each migration, and with it the database that the connection chose, or the `search_path` that it had. So none starts with what another one changed.
 
 Anything else stays as it was, such as the time zone. So does a limit on how long a statement runs, `max_statement_time` on MariaDB and `statement_timeout` on PostgreSQL, which would end a long `ALTER TABLE`. And so does the collation of a connection that is already in UTF-8, since a view keeps the one it was created with, and has to work with the application's.
 

@@ -12,6 +12,7 @@ use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 
 use function array_map;
@@ -76,6 +77,15 @@ final class PlanTest extends TestCase
 
         $this->assertSame([Rule::NoDrop], $plan->off);
         $this->assertSame('ALTER TABLE "users" DROP COLUMN "name"', $plan->migrations[0]->steps[0]->statements[0]->sql);
+    }
+
+    public function testItKnowsTheTablesThatHaveNoTransactions(): void
+    {
+        $file = $this->folder->migration("yield Update::create()->table('logs')->set('a', 1);");
+        $target = new Target(new MariaDbDialect('12.3'));
+
+        $this->assertTrue(new Plan($target, [$file])->migrations[0]->inTransaction);
+        $this->assertFalse(new Plan($target, [$file], [], ['logs'])->migrations[0]->inTransaction);
     }
 
     public function testWithNothingPendingItIsEmpty(): void

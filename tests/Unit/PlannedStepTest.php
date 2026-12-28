@@ -109,6 +109,70 @@ final class PlannedStepTest extends TestCase
         yield 'raw text in a builder that binds' => [Update::create()->table('t')->set('a', 1)->where(Expr::raw('b = ?')), self::mariaDb(), 2, 1];
     }
 
+    #[DataProvider('transactions')]
+    public function testRawSqlOpensAndEndsNoTransaction(string $sql, Target $target): void
+    {
+        $this->expectException(InvalidMigrationException::class);
+        $this->expectExceptionMessageIs('It opens or ends a transaction, and the run does that itself, with its history. Leave it out.');
+
+        // In any place of its list.
+        new PlannedStep(new RawSql(['SELECT 1', $sql], ['SELECT 1', $sql]), $target);
+    }
+
+    /** @return iterable<string, array{string, Target}> */
+    public static function transactions(): iterable
+    {
+        $both = ['BEGIN', 'BEGIN WORK', 'START TRANSACTION', 'COMMIT', 'COMMIT WORK', 'ROLLBACK', 'rollback work', "/* why */\n  commit"];
+        $mariaDb = ['ROLLBACK AND CHAIN', 'START TRANSACTION WITH CONSISTENT SNAPSHOT', "XA START 'a'", 'SET autocommit = 0', 'SET SESSION autocommit = 0', 'SET @a = 1, @@session.autocommit = 0', 'SET @@autocommit=0', 'SET GLOBAL AUTOCOMMIT = 0'];
+        $postgreSql = ['BEGIN ISOLATION LEVEL SERIALIZABLE', 'END', 'END TRANSACTION', 'ABORT', 'ROLLBACK TRANSACTION', "PREPARE TRANSACTION 'a'", "COMMIT PREPARED 'a'", "ROLLBACK PREPARED 'a'"];
+
+        foreach ([...$both, ...$mariaDb] as $sql) {
+            yield "{$sql}, on MariaDB" => [$sql, self::mariaDb()];
+        }
+
+        foreach ([...$both, ...$postgreSql] as $sql) {
+            yield "{$sql}, on PostgreSQL" => [$sql, self::postgres()];
+        }
+    }
+
+    #[DataProvider('noTransactions')]
+    public function testRawSqlThatOnlyLooksLikeItIsTaken(string $sql, Target $target): void
+    {
+        $this->assertSame([$sql], self::sql(new PlannedStep(new RawSql($sql, $sql), $target)));
+    }
+
+    /** @return iterable<string, array{string, Target}> */
+    public static function noTransactions(): iterable
+    {
+        $both = ['SAVEPOINT a', 'ROLLBACK TO a', 'ROLLBACK WORK TO SAVEPOINT a', 'RELEASE SAVEPOINT a', "SELECT 'COMMIT'", '/* COMMIT */ SELECT 1', 'CREATE PROCEDURE p() COMMIT', 'BEGINNING', 'COMMITTED'];
+        $mariaDb = ['BEGIN NOT ATOMIC SELECT 1; END', 'SET @autocommit = 0', 'SET no_autocommit = 0', 'SET a_autocommit_b = 0', 'SELECT @@autocommit', 'END'];
+        $postgreSql = ['ROLLBACK TRANSACTION TO a', 'PREPARE a AS SELECT 1', 'SET autocommit = 0', 'XA', 'LOCK TABLE a'];
+
+        foreach ([...$both, ...$mariaDb] as $sql) {
+            yield "{$sql}, on MariaDB" => [$sql, self::mariaDb()];
+        }
+
+        foreach ([...$both, ...$postgreSql] as $sql) {
+            yield "{$sql}, on PostgreSQL" => [$sql, self::postgres()];
+        }
+    }
+
+    public function testRawSqlTakesNoTablesForItselfOnMariaDb(): void
+    {
+        foreach (['LOCK TABLES a WRITE', 'lock table a read', "-- why\nLOCK TABLES a WRITE"] as $sql) {
+            try {
+                new PlannedStep(new RawSql($sql), self::mariaDb());
+                $this->fail("{$sql} was taken.");
+            } catch (InvalidMigrationException $error) {
+                $this->assertSame('With LOCK TABLES, MariaDB lets a session use no other table than the ones it locks, and the run writes to its history. Leave it out.', $error->getMessage());
+            }
+        }
+
+        foreach (['SELECT "LOCK TABLES"', 'UNLOCK TABLES'] as $sql) {
+            $this->assertSame([$sql], self::sql(new PlannedStep(new RawSql($sql), self::mariaDb())));
+        }
+    }
+
     public function testItRefusesAParameterThatNothingWouldFill(): void
     {
         $this->expectException(InvalidMigrationException::class);

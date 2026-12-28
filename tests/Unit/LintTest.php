@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Lint;
+use Rak200\Migrations\NonTransactionalMigration;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
@@ -81,6 +82,16 @@ final class LintTest extends TestCase
 
         $this->assertCount(1, new Lint(self::targets(), [$file])->errors);
         $this->assertCount(0, new Lint(self::targets(), [$file], [Rule::NoDrop])->errors);
+    }
+
+    public function testItWarnsOfOneThatAsksForNoTransactionOnBothServers(): void
+    {
+        $file = $this->folder->migration("yield new RawSql(['SELECT 1', 'UPDATE a SET b = 1'], ['ALTER TABLE a ADD b INT', 'UPDATE a SET b = 1']);", interface: NonTransactionalMigration::class);
+
+        $this->assertSame(
+            ["{$file->path}: Its 2 statements run outside a transaction, and when one fails the ones before it stay. Give each a migration of its own."],
+            new Lint(self::targets(), [$file])->warnings
+        );
     }
 
     /** @param list<string> $risks */
