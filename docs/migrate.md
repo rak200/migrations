@@ -140,4 +140,4 @@ Both throw:
 
 And `migrate()` throws a `FailedMigrationException` when a migration fails. Its `$state` is what the history says of it: `State::Failed` when nothing of it is left, `State::Stopped` when something is, or can be, and `State::Running` when the history could not be written after it began. It is null when there may be no row of it: nothing ran, or the server undid all of it. The error itself is in `getPrevious()`.
 
-One class is internal, and can change in any release: `TransactionlessTables`, which asks for the tables with no transactions and what leads to them (`names()`), and looks for these names in some SQL (`areIn()`).
+One class is internal, and can change in any release: `TransactionlessTables`, which asks for the tables with no transactions and what leads to them (`names()`), and looks for these names in some SQL (`areIn()`). So is `mentions()` of a `PlannedMigration`, which looks for them in a whole migration.
