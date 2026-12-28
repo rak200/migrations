@@ -2,7 +2,7 @@
 
 A migration edited after it ran leaves databases that differ, with no sign of it. A new release of rak200/sql-builder can do the same without anyone editing a file. So what runs is recorded, and the file is rendered again later and compared with the record. Nothing runs again, and no file is rewritten.
 
-The record is in the [history](history.md) of the database. Nothing compares by itself yet: that comes with the runner.
+The record is in the [history](history.md) of the database, and [`status`](status.md) compares all of it with the files.
 
 ## `RecordedMigration`
 

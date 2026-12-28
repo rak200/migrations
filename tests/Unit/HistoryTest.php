@@ -355,28 +355,39 @@ final class HistoryTest extends TestCase
 
     /** @param list<null|int|string> $values */
     #[DataProvider('ends')]
-    public function testItSaysHowAnAttemptEnded(Engine $engine, ?Throwable $error, array $values): void
+    public function testItSaysHowAnAttemptEnded(Engine $engine, ?Throwable $error, bool $stopped, array $values): void
     {
         $sql = $engine === Engine::MariaDB ? self::MARIADB_FINISH : self::PGSQL_FINISH;
         [$history, $pdo] = self::history($engine, [$sql => 1]);
 
-        $history->finish(12, 5, 1234, $error);
+        $history->finish(12, 5, 1234, $error, $stopped);
 
         $this->assertSame([[$sql, [...$values, 12, 'running']]], self::ran($pdo));
     }
 
-    /** @return iterable<string, array{Engine, ?Throwable, list<null|int|string>}> */
+    /** @return iterable<string, array{Engine, ?Throwable, bool, list<null|int|string>}> */
     public static function ends(): iterable
     {
-        yield 'done' => [Engine::MariaDB, null, ['done', 5, 1234, null]];
+        yield 'done' => [Engine::MariaDB, null, false, ['done', 5, 1234, null]];
 
-        yield 'an error of MariaDB' => [Engine::MariaDB, self::error('HY000', 1205), ['failed', 5, 1234, '1205']];
+        yield 'an error of MariaDB' => [Engine::MariaDB, self::error('HY000', 1205), false, ['failed', 5, 1234, '1205']];
 
-        yield 'an error of PostgreSQL' => [Engine::PostgreSQL, self::error('55P03', 7), ['failed', 5, 1234, '55P03']];
+        yield 'an error of PostgreSQL' => [Engine::PostgreSQL, self::error('55P03', 7), false, ['failed', 5, 1234, '55P03']];
 
-        yield 'an error of PDO, which has no code' => [Engine::MariaDB, new PDOException('There is no active transaction'), ['failed', 5, 1234, null]];
+        yield 'an error that left something' => [Engine::MariaDB, self::error('22003', 1264), true, ['stopped', 5, 1234, '1264']];
 
-        yield 'an error of PHP' => [Engine::MariaDB, new RuntimeException('no', 1205), ['failed', 5, 1234, null]];
+        yield 'an error of PDO, which has no code' => [Engine::MariaDB, new PDOException('There is no active transaction'), false, ['failed', 5, 1234, null]];
+
+        yield 'an error of PHP' => [Engine::MariaDB, new RuntimeException('no', 1205), true, ['stopped', 5, 1234, null]];
+    }
+
+    public function testAnAttemptThatFailedLeftNothingUnlessItIsSaid(): void
+    {
+        [$history, $pdo] = self::history(Engine::MariaDB, [self::MARIADB_FINISH => 1]);
+
+        $history->finish(12, 0, 5, self::error('42S01', 1050));
+
+        $this->assertSame('failed', self::ran($pdo)[0][1][0]);
     }
 
     #[DataProvider('changes')]

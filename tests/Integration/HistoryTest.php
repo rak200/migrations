@@ -277,14 +277,18 @@ final class HistoryTest extends DatabaseTestCase
         $this->assertSame($before, $this->rows($engine));
     }
 
+    /** @param string ...$others what else is there, and is no table of the application */
     #[DataProvider('left')]
-    public function testAHistoryOverADatabaseWithNoTableIsRefused(Engine $engine, bool $ownDatabase, string $create): void
+    public function testAHistoryOverADatabaseWithNoTableIsRefused(Engine $engine, bool $ownDatabase, string $create, string ...$others): void
     {
         [$history, $database] = $this->history($engine, policy: Policy::create()->history(ownDatabase: $ownDatabase));
         $history->create();
         $history->finish($history->start(new MigrationFile('20261226120000_add_plans.php'), Direction::Up, 1, self::recorded($database, [new PreparedStatement($create, [])])), 1, 5);
         $database->run($create);
-        $database->run('CREATE VIEW cheap AS SELECT 1 AS id');
+
+        foreach (['CREATE VIEW cheap AS SELECT 1 AS id', ...$others] as $other) {
+            $database->run($other);
+        }
 
         $this->assertCount(1, $history->attempts());
 
@@ -301,7 +305,7 @@ final class HistoryTest extends DatabaseTestCase
         $this->assertSame([], $history->attempts());
     }
 
-    /** @return iterable<string, array{Engine, bool, string}> */
+    /** @return iterable<string, array{0: Engine, 1: bool, 2: string, 3?: string, 4?: string}> */
     public static function left(): iterable
     {
         yield 'MariaDB' => [Engine::MariaDB, false, 'CREATE TABLE plans (id INT)'];
@@ -313,6 +317,8 @@ final class HistoryTest extends DatabaseTestCase
         yield 'PostgreSQL' => [Engine::PostgreSQL, false, 'CREATE TABLE plans (id INT)'];
 
         yield 'PostgreSQL, with a table in parts' => [Engine::PostgreSQL, false, 'CREATE TABLE plans (id INT) PARTITION BY HASH (id)'];
+
+        yield 'PostgreSQL, with a table of an extension' => [Engine::PostgreSQL, false, 'CREATE TABLE plans (id INT)', 'CREATE TABLE spatial_ref_sys (srid INT)', 'ALTER EXTENSION plpgsql ADD TABLE spatial_ref_sys'];
     }
 
     public function testATableInAnotherDatabaseCountsWhereASchemaIsOne(): void

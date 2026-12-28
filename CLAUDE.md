@@ -13,7 +13,8 @@ Guidance for Claude Code when working in this repository.
 
 **rak200/migrations** is a PHP 8.4+ library that applies versioned changes to a database, written
 with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far its command writes and
-checks migrations, and nothing runs them yet. What each class does is in [docs/](docs/README.md).
+checks migrations and says which ones a database has, and nothing runs them yet. What each class does
+is in [docs/](docs/README.md).
 
 ## Architecture
 
@@ -26,6 +27,7 @@ src/               # Migration, Version, and Folders, which finds each Migration
 │                  # Policy, which a project writes in its migrations.php, with each Rule; Connection, what
 │                  # it knows of a database, and Database, which checks that it is the right one and sets it;
 │                  # History, the table of what ran there (HistoryTable), with a row for each Attempt;
+│                  # Status, which compares the files with it, with a MigrationStatus for each and its Standing;
 │                  # RunLock, which one run at a time has, and the Run that has it; Retries, which runs again
 │                  # what gave up a lock, by the LockTimeout; RunWatch, what a run waits for, and RunCancel,
 │                  # which stops it, each from a session of its own;
@@ -35,8 +37,8 @@ src/               # Migration, Version, and Folders, which finds each Migration
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
 ├── Integration/   # what a plan holds and what it refuses, what a connection is set for, what a history keeps,
-│                  # and how a run is kept alone, waits and is stopped, on MariaDB and PostgreSQL (group
-│                  # `database`), and the script in a process of its own
+│                  # what `status` says of a database, and how a run is kept alone, waits and is stopped, on
+│                  # MariaDB and PostgreSQL (group `database`), and the script in a process of its own
 └── Fixtures/      # a temporary folder, a connection to no server, a runner for a process of its own, a
                    # migration with every kind of step, and the statements that DropGuard refuses and lets through
 docs/              # one page per unit, indexed by docs/README.md

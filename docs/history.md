@@ -41,12 +41,12 @@ One row for each attempt to apply a migration, or to undo it. A row changes whil
 | `id` | the number of the attempt. A later one has a higher number |
 | `module`, `version`, `name` | which migration |
 | `direction` | `up` when it applies the migration, `down` when it undoes it |
-| `state` | `running`, `done` or `failed`. One that is running with no run going on was cut short |
+| `state` | `running`, `done`, `failed`, when it left nothing, or `stopped`, when a part of it is there, or can be. One that is running with no run going on was cut short |
 | `batch` | the run it was part of |
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
-| `sql` | the statements and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
-| `down_sql` | what undoes it, in the same form, or `NULL` |
+| `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
+| `down_sql` | what undoes it, in the same form, or `NULL`. In a row that undoes it, both are as they were when it was applied |
 | `touched` | `NULL`, for a later release |
 | `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
 | `statements_total`, `statements_done` | how many statements it has, and how many of them ran |
@@ -78,7 +78,7 @@ foreach ($history->attempts() as $attempt) {
 | `create()` | makes the table, unless it is there. On MariaDB that commits a transaction that is open |
 | `start($migration, $direction, $batch, $recorded, $downSql, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What it runs is a [`RecordedMigration`](changes.md#recordedmigration) |
 | `advance($attempt, $done)` | says how many of its statements ran, each time that one more did |
-| `finish($attempt, $done, $milliseconds, $error)` | ends it: done, or failed when there is an error, of which it keeps the code alone |
+| `finish($attempt, $done, $milliseconds, $error, $stopped)` | ends it: done, or failed when there is an error, of which it keeps the code alone. `$stopped` says that a part of what failed is there, or can be |
 
 In a transaction, a row goes when what ran is undone. `advance()` and `finish()` refuse an attempt that is not running, with a `HistoryException`: something undid its row, or ended it, and what ran would be nowhere.
 
@@ -88,13 +88,13 @@ In a transaction, a row goes when what ran is undone. `advance()` and `finish()`
 | --- | --- |
 | `$id`, `$module`, `$version`, `$name`, `$batch` | as in the table |
 | `$direction` | `Direction::Up` or `Direction::Down` |
-| `$state` | `State::Running`, `State::Done` or `State::Failed` |
-| `$recorded` | the [`RecordedMigration`](changes.md#recordedmigration): what it ran, and on which server |
+| `$state` | `State::Running`, `State::Done`, `State::Failed` or `State::Stopped` |
+| `$recorded` | the [`RecordedMigration`](changes.md#recordedmigration): what applies it, and on which server |
 | `$downSql` | what undoes it, or null |
 | `$total`, `$done` | how many statements it has, and how many of them ran |
 | `$errorCode` | the code of the error, or null |
 | `$startedAt`, `$finishedAt` | when, in UTC. The second is null while it runs |
-| `isApplied()` | whether the migration was applied, and not undone since |
+| `isApplied()` | whether the database has the migration: it was applied, and not undone since |
 
 ## What is refused
 
@@ -107,4 +107,4 @@ Each of these is a `HistoryException`, and nothing runs:
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`) and whether the database has no other (`isAlone()`), and `Printable`, whose `text()` writes those codes. So is `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`) and whether it has some that no history tells of (`hasOlderTables()`), and `Printable`, whose `text()` and `line()` write those codes. So is `run()`, of a [`Database`](connection.md#database).

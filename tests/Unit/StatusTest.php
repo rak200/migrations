@@ -1,0 +1,531 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rak200\Migrations\Tests\Unit;
+
+use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Attempt;
+use Rak200\Migrations\Connection;
+use Rak200\Migrations\Database;
+use Rak200\Migrations\Direction;
+use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\MigrationStatus;
+use Rak200\Migrations\PlannedMigration;
+use Rak200\Migrations\Policy;
+use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\Rule;
+use Rak200\Migrations\State;
+use Rak200\Migrations\Status;
+use Rak200\Migrations\Target;
+use Rak200\Migrations\Tests\Fixtures\FakePdo;
+use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+
+use function array_filter;
+use function array_map;
+use function count;
+use function str_starts_with;
+
+/**
+ * What it makes of the files and of the history. That it reads them right on the servers is for the
+ * database group to prove.
+ *
+ * @phpstan-import-type Answer from FakePdo
+ *
+ * @internal
+ */
+#[CoversClass(Status::class)]
+final class StatusTest extends TestCase
+{
+    private const string OLDER_TABLES = 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already.';
+
+    private TemporaryFolder $folder;
+
+    protected function setUp(): void
+    {
+        $this->folder = new TemporaryFolder();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->folder->remove();
+    }
+
+    public function testWithNoMigrationThereIsNothingToSay(): void
+    {
+        foreach ([false, true] as $hasOlderTables) {
+            $status = new Status(self::target(), [], [], hasOlderTables: $hasOlderTables);
+
+            $this->assertSame([[], [], [], false], [$status->migrations, $status->errors, $status->warnings, $status->isBusy]);
+        }
+    }
+
+    public function testItSaysWhatRanAndWhatIsPending(): void
+    {
+        $first = $this->file(0, 'a');
+        $second = $this->file(1, 'b');
+        $ran = self::ran($first);
+
+        $status = new Status(self::target(), [$first, $second], [$ran]);
+
+        $this->assertSame(['applied 20260101000000_a', 'pending 20260101000001_b'], self::standings($status));
+        $this->assertSame([[], []], [$status->errors, $status->warnings]);
+        $this->assertSame([$first, $ran, null], [$status->migrations[0]->file, $status->migrations[0]->attempt, $status->migrations[0]->error]);
+        $this->assertSame([$second, null, null], [$status->migrations[1]->file, $status->migrations[1]->attempt, $status->migrations[1]->error]);
+    }
+
+    public function testTheyComeByVersionAndThenByModule(): void
+    {
+        $files = [$this->file(3, 'a'), $this->file(2, 'b', 'shop'), $this->file(2, 'c', 'blog'), $this->file(0, 'd', 'shop')];
+
+        $status = new Status(self::target(), $files, [self::ran($this->file(2, 'e')), self::ran($files[3]), self::ran($this->file(1, 'f', 'wiki'))]);
+
+        $this->assertSame([
+            'applied shop/20260101000000_d',
+            'missing wiki/20260101000001_f',
+            'missing 20260101000002_e',
+            'pending blog/20260101000002_c',
+            'pending shop/20260101000002_b',
+            'pending 20260101000003_a',
+        ], self::standings($status));
+    }
+
+    public function testOneIsLateWhenALaterVersionRan(): void
+    {
+        $late = $this->file(1, 'late', 'blog');
+        $same = $this->file(2, 'same', 'blog');
+        $files = [$this->file(0, 'a'), $late, $same];
+
+        // The one that ran last is of another module, and has no file.
+        $status = new Status(self::target(), $files, [self::ran($this->file(2, 'newest', 'shop')), self::ran($files[0])]);
+
+        $this->assertSame(['applied 20260101000000_a', 'late blog/20260101000001_late', 'pending blog/20260101000002_same', 'missing shop/20260101000002_newest'], self::standings($status));
+        $this->assertSame(
+            ["{$late->path} is late: shop/20260101000002_newest ran already, and has a later version. If it ran on no database yet, give its file a version of now."],
+            $status->errors
+        );
+    }
+
+    public function testAVersionThatWasUndoneOrFailedMakesNoneLate(): void
+    {
+        $file = $this->file(0, 'a');
+
+        $status = new Status(self::target(), [$file], [self::ran($this->file(1, 'b'), State::Done, Direction::Down), self::ran($this->file(2, 'c'), State::Failed)]);
+
+        // Of these two nothing is there, and there is nothing that could run.
+        $this->assertSame(['pending 20260101000000_a'], self::standings($status));
+        $this->assertSame([[], []], [$status->errors, $status->warnings]);
+    }
+
+    public function testAFileThatGivesTheSqlOfAMissingOneWasRenamed(): void
+    {
+        $sql = "yield new RawSql('SELECT 1');";
+        $old = self::ran($this->file(1, 'old', 'blog', $sql));
+        $other = self::ran($this->file(0, 'other'));
+        // It was edited too, in a way that changes no SQL. And one that repeats it is only that.
+        $new = $this->file(2, 'new', 'blog', "// Renamed.\n{$sql}");
+        $twin = $this->file(3, 'twin', 'blog', $sql);
+
+        $status = new Status(self::target(), [$new, $twin], [$other, $old]);
+
+        $this->assertSame(['missing 20260101000000_other', 'missing blog/20260101000001_old', 'renamed blog/20260101000002_new', 'pending blog/20260101000003_twin'], self::standings($status));
+        $this->assertSame(
+            ["{$new->path} gives the SQL of blog/20260101000001_old, which ran, and has no file any more. Under another name it would run again. Give the file that name back."],
+            $status->errors
+        );
+        $this->assertSame([self::missing('20260101000000_other')], $status->warnings);
+    }
+
+    public function testARenamedOneIsNotCalledLate(): void
+    {
+        $sql = "yield new RawSql('SELECT 1');";
+
+        $status = new Status(self::target(), [$this->file(0, 'new', null, $sql)], [self::ran($this->file(1, 'old', null, $sql))]);
+
+        $this->assertSame(['renamed 20260101000000_new', 'missing 20260101000001_old'], self::standings($status));
+        $this->assertCount(1, $status->errors);
+    }
+
+    public function testOnesThatGiveNoSqlAreNotTakenForOneAnother(): void
+    {
+        $status = new Status(self::target(), [$this->file(1, 'new', null, 'return [];')], [self::ran($this->file(0, 'old', null, 'return [];'), total: 0)]);
+
+        $this->assertSame(['missing 20260101000000_old', 'pending 20260101000001_new'], self::standings($status));
+        $this->assertSame([], $status->errors);
+    }
+
+    public function testARenamedOneIsRenderedForTheServerItRanOn(): void
+    {
+        $sql = "yield new RawSql(\"SELECT '{\$dialect->version}'\");";
+        $then = new Target(new MariaDbDialect('12.3.1'));
+        $old = [
+            self::ran($this->file(0, 'x')),
+            self::ran($this->file(1, 'y'), target: $then),
+            self::ran($this->file(2, 'old', null, $sql), target: $then),
+        ];
+
+        $status = new Status(self::target(), [$this->file(3, 'new', null, $sql)], $old);
+
+        $this->assertSame('renamed 20260101000003_new', self::standings($status)[3]);
+    }
+
+    public function testAFileIsRenderedOnceForEachServer(): void
+    {
+        $file = $this->file(9, 'new', null, "\$GLOBALS['rendered'][] = \$dialect->version; yield new RawSql('SELECT 9');");
+        $old = [];
+
+        foreach (['12.3.1', '12.3.1', '12.3.2', '12.3.1'] as $number => $version) {
+            $old[] = self::ran($this->file($number, 'old'), target: new Target(new MariaDbDialect($version)));
+        }
+
+        $GLOBALS['rendered'] = [];
+        new Status(self::target(), [$file], $old);
+        $rendered = $GLOBALS['rendered'];
+        unset($GLOBALS['rendered']);
+
+        // The last is for the plan.
+        $this->assertSame(['12.3.1', '12.3.2', '12.3.4'], $rendered);
+    }
+
+    public function testAnEditStopsARunAndSaysTheWayOut(): void
+    {
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 1');");
+        $ran = self::ran($file);
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 2');");
+
+        $status = new Status(self::target(), [$file], [$ran]);
+
+        $this->assertSame(['edited 20260101000000_a'], self::standings($status));
+        $this->assertSame([<<<TEXT
+            {$file->path} gives other SQL than what ran. It was edited since.
+
+            Where they differ, this ran:
+
+            SELECT 1;
+
+            Where they differ, it gives this now:
+
+            SELECT 2;
+
+            Undo the edit, and write the change in a new migration.
+            TEXT], $status->errors);
+    }
+
+    public function testOneThatChangedByItselfIsNotCalledEdited(): void
+    {
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 2');");
+        $then = self::recorded($this->file(1, 'then', null, "yield new RawSql('SELECT 1');"));
+        $ran = self::ran($file, recorded: new RecordedMigration($then->target, $then->checksum, $file->checksum(), $then->sql));
+
+        $status = new Status(self::target(), [$file], [$ran]);
+
+        $this->assertSame(['changed 20260101000000_a'], self::standings($status));
+        $this->assertCount(1, $status->errors);
+        $this->assertStringStartsWith("{$file->path} gives other SQL than what ran. It was not edited since: ", $status->errors[0]);
+        $this->assertStringEndsWith("\n\nSELECT 2;", $status->errors[0]);
+    }
+
+    public function testOnesWithNoFileAreAWarning(): void
+    {
+        $gone = [self::ran($this->file(1, 'b', 'blog')), self::ran($this->file(0, 'a'), name: "a\x1B[2K\n")];
+
+        $status = new Status(self::target(), [], $gone);
+
+        $this->assertSame(['missing 20260101000000_a\u{1B}[2K\u{A}', 'missing blog/20260101000001_b'], self::standings($status));
+        $this->assertSame([null, $gone[1]], [$status->migrations[0]->file, $status->migrations[0]->attempt]);
+        $this->assertSame([], $status->errors);
+        $this->assertSame([self::missing('20260101000000_a\u{1B}[2K\u{A}', 'blog/20260101000001_b')], $status->warnings);
+    }
+
+    public function testOneThatWasNotUndoneIsStillThere(): void
+    {
+        $file = $this->file(0, 'a');
+
+        $status = new Status(self::target(), [$file], [self::ran($file, State::Failed, Direction::Down)]);
+
+        $this->assertSame(['applied 20260101000000_a'], self::standings($status));
+    }
+
+    public function testItsVersionAndItsModuleSayWhichOneItIsAndItsFileSaysItsName(): void
+    {
+        $file = $this->file(0, 'b', 'blog');
+
+        $ran = new Status(self::target(), [$file], [self::ran($file, name: 'a')]);
+        $stopped = new Status(self::target(), [$file], [self::ran($file, State::Stopped, name: 'a')]);
+
+        $this->assertSame([['applied blog/20260101000000_b'], []], [self::standings($ran), $ran->errors]);
+        $this->assertSame(['stopped blog/20260101000000_b'], self::standings($stopped));
+        $this->assertStringStartsWith('blog/20260101000000_b stopped halfway: ', $stopped->errors[0]);
+    }
+
+    #[DataProvider('undone')]
+    public function testOneThatLeftNothingIsPending(State $state, Direction $direction): void
+    {
+        $file = $this->file(0, 'a');
+        $ran = self::ran($file, $state, $direction);
+
+        $status = new Status(self::target(), [$file], [$ran]);
+
+        $this->assertSame(['pending 20260101000000_a'], self::standings($status));
+        $this->assertSame([$ran, []], [$status->migrations[0]->attempt, $status->errors]);
+    }
+
+    /** @return iterable<string, array{State, Direction}> */
+    public static function undone(): iterable
+    {
+        yield 'it failed' => [State::Failed, Direction::Up];
+
+        yield 'it was undone' => [State::Done, Direction::Down];
+    }
+
+    /**
+     * @param list<Rule> $off
+     * @param string     $error what comes after its name, or nothing when there is no error
+     */
+    #[DataProvider('begun')]
+    public function testOneThatBegan(State $state, int $done, ?string $code, bool $isBusy, array $off, string $standing, string $error): void
+    {
+        $file = $this->file(0, 'a', 'blog');
+
+        foreach ([[$file], []] as $files) {
+            $status = new Status(self::target(), $files, [self::ran($file, $state, done: $done, total: 3, code: $code)], $off, $isBusy);
+
+            $this->assertSame(["{$standing} blog/20260101000000_a"], self::standings($status));
+            $this->assertSame($error === '' ? [] : ["blog/20260101000000_a stopped halfway{$error} Until someone settles it, no migration runs."], $status->errors);
+            $this->assertSame([$files[0] ?? null, [], $isBusy], [$status->migrations[0]->file, $status->warnings, $status->isBusy]);
+        }
+    }
+
+    /** @return iterable<string, array{State, int, ?string, bool, list<Rule>, string, string}> */
+    public static function begun(): iterable
+    {
+        yield 'a run is at it' => [State::Running, 1, null, true, [], 'running', ''];
+
+        yield 'no run is' => [State::Running, 1, null, false, [Rule::NoDrop], 'stopped', ': it began at 2026-12-26 14:18 UTC, and nothing says that it ended. It ran 1 of 3 statements, and the next one can have run too.'];
+
+        yield 'nobody can tell' => [State::Running, 0, null, false, [Rule::OneRun], 'stopped', ', or a run is at it still, which nothing tells with Rule::OneRun off: it began at 2026-12-26 14:18 UTC, and nothing says that it ended. It ran 0 of 3 statements, and the next one can have run too.'];
+
+        yield 'cut short after its last statement' => [State::Running, 3, null, false, [], 'stopped', ': it began at 2026-12-26 14:18 UTC, and nothing says that it ended. It ran 3 of 3 statements.'];
+
+        yield 'it failed' => [State::Stopped, 2, "12\x1B05", false, [Rule::OneRun], 'stopped', ': it failed with the error 12\u{1B}05. It ran 2 of 3 statements, and the next one can have left something.'];
+
+        yield 'it failed, while a run is going on' => [State::Stopped, 2, null, true, [], 'stopped', ': it failed. It ran 2 of 3 statements, and the next one can have left something.'];
+    }
+
+    public function testAPendingOneHasToBeOneThatThePlanTakes(): void
+    {
+        $files = [$this->file(0, 'a', null, "yield new RawSql('DROP TABLE a');"), $this->file(1, 'b', null, 'yield 1;')];
+        $ran = [self::ran($this->file(2, 'gone'), State::Done, Direction::Down)];
+
+        $strict = new Status(self::target(), $files, $ran);
+        $loose = new Status(self::target(), $files, $ran, [Rule::NoDrop]);
+
+        $this->assertSame(['pending 20260101000000_a', 'pending 20260101000001_b'], self::standings($strict));
+        $this->assertCount(2, $strict->errors);
+        $this->assertStringStartsWith("{$files[0]->path}, step 1: ", $strict->errors[0]);
+        $this->assertSame(["{$files[1]->path}, step 1: A step is a builder of a statement, or a RawSql, and this is int."], $loose->errors);
+    }
+
+    public function testAFileThatCannotBeRenderedIsNotTakenForAMissingOne(): void
+    {
+        $file = $this->file(1, 'b', null, 'yield 1;');
+
+        $status = new Status(self::target(), [$file], [self::ran($this->file(0, 'a'))]);
+
+        $this->assertSame(['missing 20260101000000_a', 'pending 20260101000001_b'], self::standings($status));
+        $this->assertSame(["{$file->path}, step 1: A step is a builder of a statement, or a RawSql, and this is int."], $status->errors);
+    }
+
+    public function testTablesThatNoHistoryTellsOfAreTheFirstError(): void
+    {
+        $file = $this->file(0, 'a', null, 'yield 1;');
+
+        $status = new Status(self::target(), [$file], [], hasOlderTables: true);
+
+        $this->assertSame(['pending 20260101000000_a'], self::standings($status));
+        $this->assertSame([self::OLDER_TABLES, "{$file->path}, step 1: A step is a builder of a statement, or a RawSql, and this is int."], $status->errors);
+    }
+
+    /**
+     * @param non-empty-list<list<array<string, null|int|string>>> $rows      what the history has, each time it is read
+     * @param Closure(): list<array<string, null|int|string>>      $locks     who has the lock, each time it is asked
+     * @param list<string>                                         $standings
+     * @param int                                                  $reads     how many times the history is read
+     */
+    #[DataProvider('races')]
+    public function testARunThatEndsMeanwhileIsNotTakenForOneThatWasCutShort(array $rows, Closure $locks, array $standings, bool $isBusy, int $reads): void
+    {
+        [$database, $policy, $pdo] = $this->database([
+            'SELECT table_comment' => 'rak200/migrations, format 1',
+            'SELECT h.*' => FakePdo::series(...$rows),
+            'SELECT EXISTS' => 1,
+            'SELECT l.' => $locks,
+        ]);
+
+        $status = Status::of($database, $policy);
+
+        $this->assertSame([$standings, $isBusy], [self::standings($status), $status->isBusy]);
+        $this->assertSame($reads, self::times($pdo, 'SELECT h.*'));
+    }
+
+    /** @return iterable<string, array{list<list<array<string, null|int|string>>>, Closure, list<string>, bool, int}> */
+    public static function races(): iterable
+    {
+        $lock = [['session' => 61, 'user' => null, 'host' => null, 'shown' => 1, 'sql' => null, 'statement' => null, 'seconds' => '0', 'waits' => 0]];
+        $running = self::row(['state' => 'running', 'finished_at' => null]);
+        $next = self::row(['id' => 2, 'version' => '20261226120001', 'state' => 'running', 'finished_at' => null]);
+
+        yield 'none is running' => [[[self::row([])]], FakePdo::series([]), ['missing 20261226120000_add_plans'], false, 1];
+
+        yield 'a run is at it' => [[[$running]], FakePdo::series($lock), ['running 20261226120000_add_plans'], true, 1];
+
+        yield 'it was cut short' => [[[$running]], FakePdo::series([]), ['stopped 20261226120000_add_plans'], false, 2];
+
+        yield 'it ended after it was read' => [[[$running], [self::row([])]], FakePdo::series([]), ['missing 20261226120000_add_plans'], false, 3];
+
+        yield 'and a new run began' => [[[$running], [self::row([]), $next]], FakePdo::series([], $lock), ['missing 20261226120000_add_plans', 'running 20261226120001_add_plans'], true, 2];
+
+        yield 'and that one ended too' => [[[$running], [self::row([]), $next], [self::row([]), ['state' => 'done', 'finished_at' => '2026-12-26 14:18:42.000000'] + $next]], FakePdo::series([]), ['missing 20261226120000_add_plans', 'missing 20261226120001_add_plans'], false, 4];
+    }
+
+    public function testItReadsTheFilesAndTheRulesOfTheEnvironment(): void
+    {
+        $file = $this->folder->migration("yield new RawSql('DROP TABLE a');", 'migrations/20260101000000_a.php');
+
+        [$database, $policy] = $this->database(['SELECT EXISTS' => 0, 'SELECT l.' => []]);
+        $this->assertStringStartsWith("{$file->path}, step 1: ", Status::of($database, $policy)->errors[0]);
+
+        [$database, $policy] = $this->database(['SELECT EXISTS' => 0, 'SELECT l.' => []], static fn (Policy $policy): Policy => $policy->turnOffIn('test', Rule::NoDrop));
+        $this->assertSame([], Status::of($database, $policy)->errors);
+
+        [$database, $policy] = $this->database(['SELECT EXISTS' => 0, 'SELECT l.' => []], static fn (Policy $policy): Policy => $policy->turnOffIn('production', Rule::NoDrop));
+        $this->assertCount(1, Status::of($database, $policy)->errors);
+    }
+
+    public function testItAsksForOlderTablesOnlyWhenNothingRan(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+
+        [$database, $policy] = $this->database(['SELECT EXISTS' => 1, 'SELECT l.' => []]);
+        $this->assertSame([self::OLDER_TABLES], Status::of($database, $policy)->errors);
+
+        [$database, $policy, $pdo] = $this->database([
+            'SELECT table_comment' => 'rak200/migrations, format 1',
+            'SELECT h.*' => [self::row(['version' => '20250101000000'])],
+            'SELECT EXISTS' => 1,
+            'SELECT l.' => [],
+        ]);
+        $this->assertSame([], Status::of($database, $policy)->errors);
+        $this->assertSame(1, self::times($pdo, 'SELECT EXISTS'), 'The history asks whether it is alone.');
+    }
+
+    /** Writes a migration, with SQL of its own when none is given, and gives its file as the project has it. */
+    private function file(int $number, string $name, ?string $module = null, ?string $body = null): MigrationFile
+    {
+        $body ??= "yield new RawSql('SELECT {$number}, \"{$name}\"');";
+        $path = $this->folder->migration($body, ($module === null ? '' : "{$module}/") . "2026010100000{$number}_{$name}.php")->path;
+
+        return new MigrationFile($path, $module);
+    }
+
+    private static function target(): Target
+    {
+        return new Target(new MariaDbDialect('12.3.4'));
+    }
+
+    private static function recorded(MigrationFile $file, ?Target $target = null): RecordedMigration
+    {
+        return RecordedMigration::fromPlan(new PlannedMigration($file, $target ?? self::target()));
+    }
+
+    /** What the history has of a file that ran, or began to. */
+    private static function ran(
+        MigrationFile $file,
+        State $state = State::Done,
+        Direction $direction = Direction::Up,
+        int $total = 1,
+        int $done = 1,
+        ?string $code = null,
+        ?Target $target = null,
+        ?RecordedMigration $recorded = null,
+        ?string $name = null
+    ): Attempt {
+        return new Attempt(1, $file->module, $file->version, $name ?? $file->name, $direction, $state, 1, $recorded ?? self::recorded($file, $target), null, $total, $done, $code, new DateTimeImmutable('2026-12-26 14:18:40', new DateTimeZone('UTC')), null);
+    }
+
+    /** @return list<string> where each one stands, and its name */
+    private static function standings(Status $status): array
+    {
+        return array_map(static fn (MigrationStatus $migration): string => "{$migration->standing->value} {$migration->name}", $status->migrations);
+    }
+
+    private static function missing(string ...$names): string
+    {
+        $lines = '';
+
+        foreach ($names as $name) {
+            $lines .= "  {$name}\n";
+        }
+
+        return "These ran, and have no file here:\n\n{$lines}\nEither this code is older than the database, or the files are gone, and a new database would not have what they did.";
+    }
+
+    /**
+     * @param array<string, Answer|Closure(): Answer> $answers
+     * @param null|Closure(Policy): Policy            $change
+     *
+     * @return array{Database, Policy, FakePdo}
+     */
+    private function database(array $answers, ?Closure $change = null): array
+    {
+        $this->folder->mkdir('migrations');
+        $policy = Policy::create()->targets('12.3')->folders("{$this->folder->path}/migrations")->turnOff(Rule::RightDatabase);
+        $policy = $change === null ? $policy : $change($policy);
+        $pdo = new FakePdo('mysql', '12.3.4-MariaDB', ['SELECT CONCAT(' => 'db-1/app'] + $answers);
+
+        return [new Database(new Connection($pdo, 'test'), $policy), $policy, $pdo];
+    }
+
+    /** How many of the statements that ran start so. */
+    private static function times(FakePdo $pdo, string $start): int
+    {
+        return count(array_filter($pdo->ran, static fn (array $ran): bool => str_starts_with($ran[0], $start)));
+    }
+
+    /**
+     * @param array<string, null|int|string> $changes
+     *
+     * @return array<string, null|int|string>
+     */
+    private static function row(array $changes): array
+    {
+        $recorded = new RecordedMigration(self::target(), 'a', 'b', '{"format":1,"steps":[]}');
+
+        return $changes + [
+            'id' => 1,
+            'module' => null,
+            'version' => '20261226120000',
+            'name' => 'add_plans',
+            'direction' => 'up',
+            'state' => 'done',
+            'batch' => 1,
+            'checksum' => $recorded->checksum,
+            'file_checksum' => $recorded->fileChecksum,
+            'dialect' => 'mariadb',
+            'dialect_version' => '12.3.4',
+            'sql' => $recorded->sql,
+            'down_sql' => null,
+            'statements_total' => 1,
+            'statements_done' => 1,
+            'error_code' => null,
+            'started_at' => '2026-12-26 14:18:40.878583',
+            'finished_at' => '2026-12-26 14:18:41.000000',
+        ];
+    }
+}

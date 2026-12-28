@@ -7,12 +7,15 @@ namespace Rak200\Migrations;
 use Closure;
 use InvalidArgumentException;
 use Rak200\Migrations\Exception\ConnectionException;
+use Rak200\Migrations\Exception\HistoryException;
 use Rak200\Migrations\Exception\InvalidCommandException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
+use Rak200\Migrations\Exception\InvalidRecordException;
 use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
+use Rak200\Utils\Iter;
 use Rak200\Utils\Regex;
 use Rak200\Utils\Str;
 use Throwable;
@@ -29,13 +32,14 @@ use function escapeshellarg;
  */
 final readonly class Console
 {
-    /** Each verb: what it takes, the options that only it has, and what it does. */
+    /** Each verb: what it takes, the options that only it has, with their values or null for none, and what it does. */
     private const array VERBS = [
         'make' => ['<name>', ['--module' => '<module>'], 'Writes a new migration, and prints its path.'],
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
         'lint' => [null, [], 'Checks every migration for every server, and warns of what is risky. It exits 1 for an error.'],
-        'watch' => [null, ['--connection' => '<name>'], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
-        'cancel' => [null, ['--connection' => '<name>'], 'Stops the run that is going on, and its statement on the server.'],
+        'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
+        'watch' => [null, ['--connection' => '<name>', '-v' => null], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
+        'cancel' => [null, ['--connection' => '<name>', '-v' => null], 'Stops the run that is going on, and its statement on the server.'],
     ];
 
     /**
@@ -90,8 +94,16 @@ final readonly class Console
             ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, this checks every migration:\n\n  " . self::next($program, 'lint', $options) . "\n");
 
             return ExitCode::Failed;
-        } catch (ConnectionException|UnsupportedTargetException $error) {
-            ($this->err)("{$error->getMessage()}\n\nWhen it is corrected, type this again:\n\n  " . self::next($program, $verb, $options) . "\n");
+        } catch (ConnectionException|HistoryException|InvalidRecordException|UnsupportedTargetException $error) {
+            // Not without being asked, since it can name the user and the server.
+            $said = $error instanceof ConnectionException ? $error->getPrevious()?->getMessage() : null;
+            $isSaid = $said !== null && Arr::contains($options, '-v');
+
+            ($this->err)("{$error->getMessage()}\n\n" . match (true) {
+                $isSaid => 'The driver says: ' . Printable::text($said) . "\n\nWhen it is corrected, type this again:\n\n  ",
+                $said !== null => "This shows what the driver says, which can name the user and the server:\n\n  ",
+                default => "When it is corrected, type this again:\n\n  ",
+            } . self::next($program, $verb, $said === null || $isSaid ? $options : [...$options, '-v']) . "\n");
 
             return ExitCode::Failed;
         } catch (Throwable $error) {
@@ -116,7 +128,8 @@ final readonly class Console
             'make' => $this->make($policy, $operand, $options['--module'] ?? null),
             'sql' => $this->sql($policy, $options['--target'] ?? null),
             'lint' => $this->lint($policy),
-            default => $this->reach($verb, $policy, $options['--connection'] ?? 'default'),
+            'status' => $this->status($policy, self::database($policy, $options['--connection'] ?? 'default'), Arr::hasKey($options, '--check')),
+            default => $this->reach($verb, $policy, self::database($policy, $options['--connection'] ?? 'default')),
         };
     }
 
@@ -167,31 +180,61 @@ final readonly class Console
     {
         $files = $policy->folders->migrations();
         $lint = new Lint($policy->targets, $files, $policy->off());
-
-        // The errors last, beside the count and the next prompt.
-        foreach ($lint->warnings as $warning) {
-            ($this->out)("warning: {$warning}\n\n");
-        }
-
-        foreach ($lint->errors as $error) {
-            ($this->out)("error: {$error}\n\n");
-        }
-
-        ($this->out)(Str::format("Migrations: %d. Warnings: %d. Errors: %d.\n", Arr::count($files), Arr::count($lint->warnings), Arr::count($lint->errors)));
+        $this->found('Migrations: ' . Arr::count($files), $lint->warnings, $lint->errors);
 
         return $lint->errors === [] ? ExitCode::Done : ExitCode::Failed;
     }
 
-    /** Watches a run that is going on, or stops it. Either finds it by its lock. */
-    private function reach(string $verb, Policy $policy, string $connection): ExitCode
+    private function status(Policy $policy, Database $database, bool $check): ExitCode
     {
-        $names = $policy->connections();
+        $status = Status::of($database, $policy);
+        $pending = Arr::filter($status->migrations, static fn (MigrationStatus $migration): bool => $migration->standing->isPending());
 
-        if ($names !== [] && !Arr::contains($names, $connection)) {
-            throw new InvalidCommandException('--connection= has to say one of the connections in the policy file: ' . Str::join($names, ', ') . '.');
+        ($this->out)("{$database->name}, {$database->environment}" . ($status->isBusy ? '. A run is going on, so this can change at any moment.' : '') . "\n\n");
+
+        foreach ($status->migrations as $migration) {
+            ($this->out)("{$migration}\n");
         }
 
-        $database = new Database($policy->connection($connection), $policy);
+        if ($status->migrations !== []) {
+            ($this->out)("\n");
+        }
+
+        $this->found('Migrations: ' . Arr::count($status->migrations) . '. Pending: ' . Arr::count($pending), $status->warnings, $status->errors);
+
+        // One that a run is at, and that has no file here, is of a newer version of the code.
+        $isLeft = $pending !== [] || Iter::any($status->migrations, static fn (MigrationStatus $migration): bool => $migration->standing === Standing::Running && $migration->file !== null);
+
+        return match (true) {
+            !$check, !$isLeft && $status->errors === [] => ExitCode::Done,
+            $status->isBusy => ExitCode::Busy,
+            $status->errors !== [] => ExitCode::Failed,
+            default => ExitCode::Pending,
+        };
+    }
+
+    /**
+     * Says what a verb found: the errors last, beside the count and the next prompt.
+     *
+     * @param list<string> $warnings
+     * @param list<string> $errors
+     */
+    private function found(string $count, array $warnings, array $errors): void
+    {
+        foreach ($warnings as $warning) {
+            ($this->out)("warning: {$warning}\n\n");
+        }
+
+        foreach ($errors as $error) {
+            ($this->out)("error: {$error}\n\n");
+        }
+
+        ($this->out)(Str::format("%s. Warnings: %d. Errors: %d.\n", $count, Arr::count($warnings), Arr::count($errors)));
+    }
+
+    /** Watches a run that is going on, or stops it. Either finds it by its lock. */
+    private function reach(string $verb, Policy $policy, Database $database): ExitCode
+    {
         $lock = new RunLock($database, $policy);
 
         if ($lock->isOff) {
@@ -207,6 +250,18 @@ final readonly class Console
         new RunWatch($database, $lock, $this->out, $this->pause)->follow();
 
         return ExitCode::Done;
+    }
+
+    /** The database of the connection that was typed. */
+    private static function database(Policy $policy, string $connection): Database
+    {
+        $names = $policy->connections();
+
+        if ($names !== [] && !Arr::contains($names, $connection)) {
+            throw new InvalidCommandException('--connection= has to say one of the connections in the policy file: ' . Str::join($names, ', ') . '.');
+        }
+
+        return new Database($policy->connection($connection), $policy);
     }
 
     /**
@@ -233,7 +288,7 @@ final readonly class Console
     }
 
     /**
-     * The values of the options typed, when the verb has them all.
+     * The values of the options typed, when the verb has them all. One that takes no value has an empty one.
      *
      * @param key-of<self::VERBS> $verb
      * @param list<string>        $typed
@@ -252,7 +307,11 @@ final readonly class Console
                 throw new InvalidCommandException("{$verb} has no option {$name}.");
             }
 
-            if ($value === '') {
+            if ($takes[$name] === null && $option !== $name) {
+                throw new InvalidCommandException("{$name} takes no value.");
+            }
+
+            if ($takes[$name] !== null && $value === '') {
                 throw new InvalidCommandException("{$name} needs a value, as in {$name}={$takes[$name]}.");
             }
 
@@ -293,7 +352,7 @@ final readonly class Console
         $words = [$program, $verb, ...($operand === null ? [] : [$operand])];
 
         foreach ([...$options, '--config' => '<file>'] as $name => $value) {
-            $words[] = "[{$name}={$value}]";
+            $words[] = $value === null ? "[{$name}]" : "[{$name}={$value}]";
         }
 
         return Str::join($words, ' ');
@@ -306,6 +365,6 @@ final readonly class Console
             static fn (string $verb): string => self::usage($program, $verb) . "\n    " . self::VERBS[$verb][2] . "\n\n"
         );
 
-        return Str::join($verbs) . "The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another.\n";
+        return Str::join($verbs) . "The policy file says where the migrations are, for which servers, and how to connect. It is migrations.php in the current folder, unless --config= says another. With -v, a failure to connect shows what the driver says of it, which can name the user and the server.\n";
     }
 }

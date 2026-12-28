@@ -1,0 +1,85 @@
+# What a database has
+
+`status` compares the migrations of a project with the [history](history.md) of a database: which ones ran, which are pending, and what would stop a run. Nothing runs, nothing is written, and a user who can only read is enough.
+
+```
+$ vendor/bin/migrations status --connection=production
+db-1/app, production
+
+applied  2026-12-16 14:41 UTC  20261216143000_create_plans
+applied  2026-12-17 09:12 UTC  20261217090000_create_users
+pending                        20261218101500_add_plan_to_users
+
+Migrations: 3. Pending: 1. Warnings: 0. Errors: 0.
+```
+
+The time is when the last attempt of the migration began.
+
+## Where a migration stands
+
+| | What it means | Does it stop a run? |
+| --- | --- | --- |
+| `applied` | it ran, and its file gives the same SQL | no |
+| `pending` | it has not run, or what it did was undone. One that failed and left nothing is pending too, and its line says so | only when [the plan refuses it](plan.md#what-it-refuses) |
+| `late` | it is pending, and one with a later version ran before it, in any module | yes |
+| `renamed` | it is pending, and its SQL is that of one that ran and has no file any more. Under another name it would run again | yes |
+| `edited` | it ran, and its file was edited since and gives [other SQL](changes.md) | yes |
+| `changed` | it ran, and gives other SQL now, though nobody edited its file | yes |
+| `missing` | it ran, and has no file. This code is older than the database, or the file is gone | no. It is a warning |
+| `running` | a run is at it now | no |
+| `stopped` | it stopped halfway, and a part of it is there, or can be | yes, until someone settles it |
+
+- **A run that is going on is known by its [lock](runs.md#the-lock).** When the lock is free, what the history still has as running was cut short, and is `stopped`. With [`Rule::OneRun`](policy.md#rule) off there is no lock, and the message says that a run can be at it still.
+- **On PostgreSQL, a migration in a transaction is `pending` until it ends**, since nobody else sees its row before that. If its runner dies, the server undoes all of it, and it is pending again.
+
+One more thing stops a run: **a database that has tables, and no history of what made them**, when something is pending. The first migrations would make tables that are there already. These do not count:
+
+- the tables of an extension of PostgreSQL, such as PostGIS;
+- on MariaDB, the tables in other databases of the server;
+- all of them, when another project has a history of its own in the database, since they can be of that one.
+
+## In a pipeline
+
+`--check` says in its exit code what a run would find:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | nothing is pending, and nothing is wrong. One that is only `missing` is no failure |
+| 1 | something would stop a run |
+| 3 | migrations are pending |
+| 4 | a run is going on, and this can change at any moment: worth another try |
+
+While a run goes on and nothing that this code has is left to run, it is 0. Without `--check`, it exits 0 whatever it finds, and 1 only when it cannot read.
+
+## `Status`
+
+```php
+use Rak200\Migrations\Status;
+
+$status = Status::of($database, $policy); // the Database, and the Policy it was made with
+
+foreach ($status->migrations as $migration) {
+    echo "{$migration}\n"; // applied  2026-12-16 14:41 UTC  20261216143000_create_plans
+}
+```
+
+| Member | What it is |
+| --- | --- |
+| `$migrations` | a `MigrationStatus` for each one that has a file or ran, by version and then by module |
+| `$errors` | what would stop a run, a sentence or more for each |
+| `$warnings` | what is not as it should be, and stops none |
+| `$isBusy` | whether a run is going on |
+
+The constructor compares files and attempts that come from somewhere else, such as a test, and asks no server.
+
+### `MigrationStatus`
+
+| Member | What it is |
+| --- | --- |
+| `$standing` | where it stands, as a `Standing`: `Standing::Applied`, `Standing::Pending` and so on, one for each line of [the table](#where-a-migration-stands) |
+| `$name` | which one it is, for people, such as `blog/20261216143000_create_plans` |
+| `$file` | its [`MigrationFile`](migrations.md#migrationfile), or null when it has none |
+| `$attempt` | its last [`Attempt`](history.md#attempt), or null when there was none |
+| `$error` | why it would stop a run, or null |
+
+`isPending()`, of a `Standing`, is true for `Pending`, `Late` and `Renamed`.

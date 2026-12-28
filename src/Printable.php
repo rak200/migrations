@@ -35,4 +35,10 @@ final readonly class Printable
             ? Regex::replaceCallback(self::UNSAFE, static fn (array $match): string => sprintf('\u{%X}', Str::ord($match[0])), $text)
             : Regex::replaceCallback('/(?!\r\n)[^\t\n\x20-\x7E]/', static fn (array $match): string => sprintf('\x%02X', ord($match[0])), $text);
     }
+
+    /** The same for what is one line, with the code of a tab and of the end of a line too. */
+    public static function line(string $text): string
+    {
+        return Regex::replaceCallback('/[\t\r\n]/', static fn (array $match): string => sprintf('\u{%X}', ord($match[0])), self::text($text));
+    }
 }

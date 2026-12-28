@@ -31,7 +31,10 @@ final readonly class Attempt
         public State $state,
         /** The run it was part of. All that one `migrate` applied has the same number. */
         public int $batch,
-        /** What it ran, and what tells whether the migration changed since. */
+        /**
+         * What applies the migration, as it was then, in an attempt to undo it too. It tells whether the
+         * file changed since.
+         */
         public RecordedMigration $recorded,
         /** What undoes it, as JSON, or null when nothing does. */
         public ?string $downSql,
@@ -47,9 +50,13 @@ final readonly class Attempt
         public ?DateTimeImmutable $finishedAt
     ) {}
 
-    /** Whether the migration was applied, and not undone since. */
+    /** Whether the database has the migration: it was applied, and not undone since. */
     public function isApplied(): bool
     {
-        return $this->direction === Direction::Up && $this->state === State::Done;
+        return $this->state === match ($this->direction) {
+            Direction::Up => State::Done,
+            // It left nothing, so it undid nothing.
+            Direction::Down => State::Failed,
+        };
     }
 }
