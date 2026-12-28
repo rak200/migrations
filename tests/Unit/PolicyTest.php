@@ -20,6 +20,7 @@ use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Dialect\MariaDb\UuidStorage;
 use Rak200\Utils\Str;
 
 use function array_keys;
@@ -110,16 +111,17 @@ final class PolicyTest extends TestCase
         $this->assertSame([$path], self::paths(Policy::create()->folders($this->folder->path)));
     }
 
-    public function testItSaysHowMariaDbReadsASchema(): void
+    public function testItSaysHowMariaDbReadsASchemaAndKeepsAUuid(): void
     {
-        $schemas = static function (Policy $policy): ?SchemaNames {
+        $choices = static function (Policy $policy): array {
             $dialect = $policy->targets['mariadb']->dialect;
 
-            return $dialect instanceof MariaDbDialect ? $dialect->schemas : null;
+            return $dialect instanceof MariaDbDialect ? [$dialect->schemas, $dialect->uuids] : [];
         };
 
-        $this->assertSame(SchemaNames::Prefix, $schemas(Policy::create()->targets(mariadb: '12.3')));
-        $this->assertSame(SchemaNames::Database, $schemas(Policy::create()->targets(mariadb: '12.3', schemas: SchemaNames::Database)));
+        $this->assertSame([SchemaNames::Prefix, UuidStorage::Binary], $choices(Policy::create()->targets(mariadb: '12.3')));
+        $this->assertSame([SchemaNames::Database, UuidStorage::Binary], $choices(Policy::create()->targets(mariadb: '12.3', schemas: SchemaNames::Database)));
+        $this->assertSame([SchemaNames::Prefix, UuidStorage::Native], $choices(Policy::create()->targets(mariadb: '12.3', uuids: UuidStorage::Native)));
     }
 
     #[DataProvider('refused')]

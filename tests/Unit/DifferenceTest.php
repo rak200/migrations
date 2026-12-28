@@ -74,7 +74,7 @@ final class DifferenceTest extends TestCase
             TEXT];
 
         yield 'not edited, and one statement more' => [self::difference(false, 'a', 'ab'), <<<'TEXT'
-            blog/20261216143000_a.php gives other SQL than what ran. It was not edited since: a new release of rak200/sql-builder, or something else it uses, changed that.
+            blog/20261216143000_a.php gives other SQL than what ran. It was not edited since: a new release of rak200/sql-builder, the policy file, or something else it uses, changed that.
 
             Where they differ, it gives this now:
 
@@ -91,7 +91,7 @@ final class DifferenceTest extends TestCase
             TEXT];
 
         yield 'not edited, and not rendered' => [self::difference(false, 'a', '', new InvalidMigrationException('The reason.')), <<<'TEXT'
-            blog/20261216143000_a.php ran, and cannot be rendered now. It was not edited since: a new release of rak200/sql-builder, or something else it uses, changed that.
+            blog/20261216143000_a.php ran, and cannot be rendered now. It was not edited since: a new release of rak200/sql-builder, the policy file, or something else it uses, changed that.
             The reason.
 
             This ran:

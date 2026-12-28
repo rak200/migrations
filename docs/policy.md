@@ -27,7 +27,7 @@ These write the policy. A second call of `history()`, `codeVersion()`, `lockTime
 | Method | What it says |
 | --- | --- |
 | `Policy::create()` | nothing yet, with every rule on |
-| `targets(?string $mariadb, ?string $pgsql, SchemaNames $schemas)` | the oldest version of each engine that the project runs on |
+| `targets(?string $mariadb, ?string $pgsql, SchemaNames $schemas, UuidStorage $uuids)` | the oldest version of each engine that the project runs on, and how it uses MariaDB, as below |
 | `folders(string $pattern, string ...$others)` | the [folders](migrations.md#folders) of migrations, from the one the file is in |
 | `searchPath(string $schema, string ...$others)` | where PostgreSQL looks for a name with no schema, in this order. A new table goes to the first of them that is there. Without it, the server's own setting stays |
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
@@ -38,7 +38,16 @@ These write the policy. A second call of `history()`, `codeVersion()`, `lockTime
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
 | `turnOffIn(string $environment, Rule $rule, Rule ...$others)` | rules that are off in one environment alone |
 
-On MariaDB, `rep.users` is the table `rep_users`. With `schemas: SchemaNames::Database` in `targets()`, an enum of sql-builder, it is the table `users` of the database `rep`. The application has to read it the same way. The `Target` of a [`Database`](connection.md#database) knows of this choice. One made with `Dialect::fromPdo()` does not, and reads a prefix.
+Two enums of sql-builder, in `targets()`, say how a project uses MariaDB. The dialect of the application has to have the same:
+
+| On MariaDB | Without it | With it |
+| --- | --- | --- |
+| `schemas: SchemaNames::Database` | `rep.users` is the table `rep_users` | it is the table `users` of the database `rep` |
+| `uuids: UuidStorage::Native` | a UUID column is a `BINARY(16)` | it is a `UUID`, MariaDB's own type. sql-builder says [when that suits a project](https://github.com/rak200/sql-builder/blob/master/docs/dialects.md#mariadbs-own-uuid-type) |
+
+The `Target` of a [`Database`](connection.md#database) has both. One made with `Dialect::fromPdo()` has neither.
+
+Choose before the first migration runs. Changed later, either makes the migrations it touches [give other SQL than what ran](changes.md), since a new database would differ from the ones there are.
 
 And these read it:
 

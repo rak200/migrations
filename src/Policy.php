@@ -13,6 +13,7 @@ use Rak200\Migrations\Exception\InvalidPolicyException;
 use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Dialect\MariaDb\UuidStorage;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
@@ -119,14 +120,16 @@ final class Policy
      *
      * @param SchemaNames $schemas what `rep` is in `rep.users` on MariaDB: the prefix of a table, or a
      *                             database. The application has to read it the same way
+     * @param UuidStorage $uuids   what a UUID column is on MariaDB: a `BINARY(16)`, or a `UUID`, its own
+     *                             type. The application has to use the same
      *
      * @throws UnsupportedTargetException for a version that migrations do not run on
      */
-    public function targets(?string $mariadb = null, ?string $pgsql = null, SchemaNames $schemas = SchemaNames::Prefix): self
+    public function targets(?string $mariadb = null, ?string $pgsql = null, SchemaNames $schemas = SchemaNames::Prefix, UuidStorage $uuids = UuidStorage::Binary): self
     {
         try {
             if ($mariadb !== null) {
-                $this->targets[Engine::MariaDB->value] = new Target(new MariaDbDialect($mariadb, $schemas));
+                $this->targets[Engine::MariaDB->value] = new Target(new MariaDbDialect($mariadb, $schemas, $uuids));
             }
 
             if ($pgsql !== null) {

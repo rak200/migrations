@@ -17,12 +17,17 @@ use Rak200\Migrations\Engine;
 use Rak200\Migrations\Exception\HistoryException;
 use Rak200\Migrations\History;
 use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\Plan;
 use Rak200\Migrations\Policy;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\RecordedSql;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\State;
+use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
+use Rak200\SqlBuilder\Common\Expr;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Dialect\MariaDb\UuidStorage;
+use Rak200\SqlBuilder\Dml\Select;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
 use function abs;
@@ -319,6 +324,50 @@ final class HistoryTest extends DatabaseTestCase
         $database->run('CREATE TABLE migrations_blog.plans (id INT)');
 
         $this->assertCount(1, $history->attempts());
+    }
+
+    #[DataProvider('storages')]
+    public function testMariaDbKeepsAUuidAsThePolicySays(UuidStorage $uuids, UuidStorage $other, string $type): void
+    {
+        $policy = static fn (UuidStorage $uuids): Policy => Policy::create()->targets('12.3', uuids: $uuids);
+        $uuid = '0190a5c8-7d3e-7b1a-9c4f-2e6d8b0a1f35';
+        $folder = new TemporaryFolder();
+
+        try {
+            $file = $folder->migration(<<<PHP
+                yield Table::create('plans')->column(Rak200\\SqlBuilder\\Ddl\\Column::create('id', Rak200\\SqlBuilder\\Ddl\\Enum\\DataType::Uuid)->primaryKey());
+                yield Rak200\\SqlBuilder\\Dml\\Insert::create()->into('plans')->columns('id')->values(Rak200\\SqlBuilder\\Common\\Expr::uuid('{$uuid}'));
+                PHP);
+            [$history, $database] = $this->history(Engine::MariaDB, policy: $policy($uuids));
+            $recorded = RecordedMigration::fromPlan(new Plan($database->target, [$file])->migrations[0]);
+            $history->create();
+            $id = $history->start($file, Direction::Up, 1, $recorded);
+
+            foreach ($recorded->statements() as $statement) {
+                $database->execute($statement);
+            }
+
+            $history->finish($id, 2, 5);
+
+            $this->assertSame([$type], self::all($database->pdo, "SELECT column_type FROM information_schema.columns WHERE table_schema = 'migrations_shop' AND table_name = 'plans'", PDO::FETCH_COLUMN));
+            $this->assertSame($uuid, $database->execute(Select::create()->select(Expr::uuidColumn('id'))->from('plans')->prepare($database->target->dialect))->fetchColumn());
+            $this->assertNull($history->attempts()[0]->recorded->compare($file));
+
+            // A database made from now on would have the other type, and this one stays as it is.
+            [$later] = $this->history(Engine::MariaDB, policy: $policy($other), make: false);
+
+            $this->assertFalse($later->attempts()[0]->recorded->compare($file)?->edited);
+        } finally {
+            $folder->remove();
+        }
+    }
+
+    /** @return iterable<string, array{UuidStorage, UuidStorage, string}> */
+    public static function storages(): iterable
+    {
+        yield 'as its bytes' => [UuidStorage::Binary, UuidStorage::Native, 'binary(16)'];
+
+        yield 'in its own type' => [UuidStorage::Native, UuidStorage::Binary, 'uuid'];
     }
 
     public function testPostgreSqlTakesASchemaThatAnAdministratorMade(): void
