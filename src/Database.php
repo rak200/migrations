@@ -173,7 +173,7 @@ final readonly class Database
         return (string) $this->run($sql)->fetchColumn();
     }
 
-    /** The server the connection is to, with its names read as the policy says. */
+    /** The server the connection is to, with its names read and its UUIDs kept as the policy says. */
     private static function target(PDO $pdo, Policy $policy): Target
     {
         try {
@@ -186,7 +186,7 @@ final readonly class Database
             ?? throw new UnsupportedTargetException("The connection is to {$server->engine->name}, and the policy has no version of it. targets() takes one.");
 
         return $ours->dialect instanceof MariaDbDialect
-            ? new Target(new MariaDbDialect($server->dialect->version, $ours->dialect->schemas))
+            ? new Target(new MariaDbDialect($server->dialect->version, $ours->dialect->schemas, $ours->dialect->uuids))
             : $server;
     }
 }

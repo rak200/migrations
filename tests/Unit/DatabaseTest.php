@@ -19,6 +19,7 @@ use Rak200\Migrations\Rule;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Dialect\MariaDb\UuidStorage;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Str;
 
@@ -125,14 +126,14 @@ final class DatabaseTest extends TestCase
         $this->assertSame(Str::replace(self::MARIADB_SET, ' COLLATE utf8mb4_unicode_ci', ''), $pdo->ran[2][0]);
     }
 
-    public function testMariaDbReadsASchemaAsThePolicySays(): void
+    public function testMariaDbReadsASchemaAndKeepsAUuidAsThePolicySays(): void
     {
-        $policy = Policy::create()->targets('12.3', schemas: SchemaNames::Database);
+        $policy = Policy::create()->targets('12.3', schemas: SchemaNames::Database, uuids: UuidStorage::Native);
 
         $dialect = new Database(new Connection(self::mariaDb(), 'production', 'db-1/app'), $policy)->target->dialect;
 
         $this->assertInstanceOf(MariaDbDialect::class, $dialect);
-        $this->assertSame([SchemaNames::Database, '12.3.4'], [$dialect->schemas, $dialect->version]);
+        $this->assertSame([SchemaNames::Database, UuidStorage::Native, '12.3.4'], [$dialect->schemas, $dialect->uuids, $dialect->version]);
     }
 
     public function testTheDatabaseCanHaveMoreThanOneName(): void

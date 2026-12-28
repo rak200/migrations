@@ -41,7 +41,7 @@ final readonly class Difference implements Stringable
         public MigrationFile $file,
         /**
          * Whether the file was edited after it ran. When it was not, the change came from outside it:
-         * from a new release of rak200/sql-builder, or from something else it uses.
+         * from a new release of rak200/sql-builder, the policy file, or something else it uses.
          */
         public bool $edited,
         array $ran,
@@ -82,7 +82,7 @@ final readonly class Difference implements Stringable
             . ($this->error === null ? ' gives other SQL than what ran.' : ' ran, and cannot be rendered now.')
             . ($this->edited
                 ? ' It was edited since.'
-                : ' It was not edited since: a new release of rak200/sql-builder, or something else it uses, changed that.');
+                : ' It was not edited since: a new release of rak200/sql-builder, the policy file, or something else it uses, changed that.');
 
         if ($this->error !== null) {
             $text .= "\n{$this->error->getMessage()}";

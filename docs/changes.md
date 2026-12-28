@@ -54,7 +54,7 @@ ALTER TABLE `users` ADD COLUMN `plan_id` BIGINT NULL;
 | Member | What it is |
 | --- | --- |
 | `$file` | the `MigrationFile` |
-| `$edited` | whether the file was edited since it ran. If it was not, a new release of rak200/sql-builder changed the SQL, or something else the file uses did, such as a class of the application |
+| `$edited` | whether the file was edited since it ran. If it was not, what changed the SQL is a new release of rak200/sql-builder, `schemas` or `uuids` in the [policy file](policy.md#policy), or something else that the file uses, such as a class of the application |
 | `$ran`, `$now` | the statements of then and of now, from the first that differs to the last. The ones equal before and after them are left out |
 | `$error` | why the file cannot be rendered now, which is a difference too, or null |
 

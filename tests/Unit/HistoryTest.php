@@ -29,6 +29,7 @@ use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\Version;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
+use Rak200\SqlBuilder\Dialect\MariaDb\UuidStorage;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use RuntimeException;
@@ -171,7 +172,7 @@ final class HistoryTest extends TestCase
     #[DataProvider('servers')]
     public function testTheServerOfThenIsReadAsThePolicyAndTheBuilderAllow(string $engine, string $version, Target $target): void
     {
-        [$history] = self::history(Engine::MariaDB, [self::MARIADB_READ => [self::row(['dialect' => $engine, 'dialect_version' => $version])]], SchemaNames::Database);
+        [$history] = self::history(Engine::MariaDB, [self::MARIADB_READ => [self::row(['dialect' => $engine, 'dialect_version' => $version])]], SchemaNames::Database, uuids: UuidStorage::Native);
 
         $this->assertEquals($target, $history->attempts()[0]->recorded->target);
     }
@@ -179,18 +180,18 @@ final class HistoryTest extends TestCase
     /** @return iterable<string, array{string, string, Target}> */
     public static function servers(): iterable
     {
-        yield 'MariaDB' => ['mariadb', '12.3.1', new Target(new MariaDbDialect('12.3.1', SchemaNames::Database))];
+        yield 'MariaDB' => ['mariadb', '12.3.1', new Target(new MariaDbDialect('12.3.1', SchemaNames::Database, UuidStorage::Native))];
 
-        yield 'a MariaDB that is not taken any more' => ['mariadb', '11.8.9', new Target(new MariaDbDialect('12.3', SchemaNames::Database))];
+        yield 'a MariaDB that is not taken any more' => ['mariadb', '11.8.9', new Target(new MariaDbDialect('12.3', SchemaNames::Database, UuidStorage::Native))];
 
         yield 'the oldest PostgreSQL' => ['pgsql', '18', new Target(new PostgresDialect('18'))];
 
         yield 'a PostgreSQL that is not taken any more' => ['pgsql', '9.6.24', new Target(new PostgresDialect('18'))];
     }
 
-    public function testAMariaDbReadFromAnotherEngineHasPrefixes(): void
+    public function testAMariaDbReadFromAnotherEngineIsTheUsualOne(): void
     {
-        [$history] = self::history(Engine::PostgreSQL, [self::PGSQL_READ => [self::row(['dialect' => 'mariadb', 'dialect_version' => '12.3.4'])]], SchemaNames::Database);
+        [$history] = self::history(Engine::PostgreSQL, [self::PGSQL_READ => [self::row(['dialect' => 'mariadb', 'dialect_version' => '12.3.4'])]], SchemaNames::Database, uuids: UuidStorage::Native);
 
         $this->assertEquals(new Target(new MariaDbDialect('12.3.4')), $history->attempts()[0]->recorded->target);
     }
@@ -449,9 +450,9 @@ final class HistoryTest extends TestCase
      *
      * @return array{History, FakePdo}
      */
-    private static function history(Engine $engine, array $answers = [], SchemaNames $schemas = SchemaNames::Prefix, bool $others = true): array
+    private static function history(Engine $engine, array $answers = [], SchemaNames $schemas = SchemaNames::Prefix, bool $others = true, UuidStorage $uuids = UuidStorage::Binary): array
     {
-        $policy = Policy::create()->targets('12.3', '18', $schemas)->turnOff(Rule::RightDatabase)->codeVersion('a25fcd5');
+        $policy = Policy::create()->targets('12.3', '18', $schemas, $uuids)->turnOff(Rule::RightDatabase)->codeVersion('a25fcd5');
         [$driver, $version, $read, $comment] = match ($engine) {
             Engine::MariaDB => ['mysql', '12.3.4-MariaDB-ubu2404', self::MARIADB_READ, 'SELECT table_comment'],
             Engine::PostgreSQL => ['pgsql', '18.7', self::PGSQL_READ, 'SELECT COALESCE(obj_description('],

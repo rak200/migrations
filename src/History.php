@@ -11,7 +11,6 @@ use PDOException;
 use Rak200\Migrations\Exception\HistoryException;
 use Rak200\Migrations\Exception\InvalidRecordException;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
-use Rak200\SqlBuilder\Dialect\MariaDb\SchemaNames;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
@@ -238,14 +237,20 @@ final readonly class History
         }
     }
 
-    /** The server a migration ran on, at the version of then, or the oldest that sql-builder still takes. */
+    /**
+     * The server a migration ran on, at the version of then, or the oldest that sql-builder still takes.
+     *
+     * How MariaDB reads a schema and keeps a UUID is what the policy says now, and is not recorded. Where
+     * the project changed it, a new database would differ from this one, and that has to show.
+     */
     private function target(string $engine, string $version): Target
     {
         $since = static fn (string $oldest): string => version_compare($version, $oldest, '<') ? $oldest : $version;
         $ours = $this->database->target->dialect;
+        $ours = $ours instanceof MariaDbDialect ? $ours : new MariaDbDialect();
 
         return new Target(match (Engine::from($engine)) {
-            Engine::MariaDB => new MariaDbDialect($since(MariaDbDialect::MINIMUM_VERSION), $ours instanceof MariaDbDialect ? $ours->schemas : SchemaNames::Prefix),
+            Engine::MariaDB => new MariaDbDialect($since(MariaDbDialect::MINIMUM_VERSION), $ours->schemas, $ours->uuids),
             Engine::PostgreSQL => new PostgresDialect($since(PostgresDialect::MINIMUM_VERSION)),
         });
     }
