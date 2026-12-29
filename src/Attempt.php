@@ -55,12 +55,10 @@ final readonly class Attempt
         /** The run it was part of. All that one `migrate` applied has the same number. */
         public int $batch,
         /**
-         * What applies the migration, as it was then, in an attempt to undo it too. It tells whether the
-         * file changed since.
+         * What applies the migration and what undoes it, as they were when it was applied, in an attempt to
+         * undo it too. It tells whether the file changed since.
          */
         public RecordedMigration $recorded,
-        /** What undoes it, as JSON, or null when nothing does. */
-        public ?string $downSql,
         /** How many statements it has. */
         public int $total,
         /** How many of them are known to have run. */

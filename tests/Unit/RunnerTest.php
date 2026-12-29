@@ -320,6 +320,8 @@ final class RunnerTest extends TestCase
 
         yield 'other SQL' => [static fn (TemporaryFolder $folder): mixed => $folder->migration($insert('c'), 'migrations/20260101000001_b.php')];
 
+        yield 'another way to undo it' => [static fn (TemporaryFolder $folder): mixed => $folder->migration($insert('b'), 'migrations/20260101000001_b.php', down: "yield new RawSql('DELETE FROM b');")];
+
         yield 'outside a transaction' => [static fn (): null => null, ['SELECT t.table_name' => [['name' => 'b']], 'SELECT table_name AS name' => []]];
     }
 
@@ -347,6 +349,21 @@ final class RunnerTest extends TestCase
         unset($runner, $this->pdo);
 
         $this->assertNull($pdo->get());
+    }
+
+    public function testItRecordsWhatUndoesEachOne(): void
+    {
+        $this->build('00_a', "yield Table::alter('a')->index(Index::create('i')->columns(['b']));");
+        $this->rows('01_b', 'b');
+        $this->folder->migration("yield Insert::create()->into('c')->columns('id')->values(1);", 'migrations/20260101000002_c.php', down: "yield new RawSql('DELETE FROM c');");
+
+        $this->runner()->migrate();
+
+        $this->assertSame([
+            '{"format":1,"transaction":false,"erases":false,"steps":[[{"sql":"ALTER TABLE `a` DROP INDEX `i`","parameters":[]}]]}',
+            null,
+            '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"DELETE FROM c","parameters":[]}]]}',
+        ], $this->added(11));
     }
 
     public function testItRecordsWhatItWasGivenThatChangesWhatItMayDo(): void
@@ -778,15 +795,21 @@ final class RunnerTest extends TestCase
     /** @return list<null|int|string> the flags of each attempt that it added */
     private function flags(): array
     {
-        $flags = [];
+        return $this->added(19);
+    }
+
+    /** @return list<null|int|string> one of the values of each attempt that it added */
+    private function added(int $which): array
+    {
+        $added = [];
 
         foreach ($this->pdo->ran as [$sql, $values]) {
             if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
-                $flags[] = $values[19];
+                $added[] = $values[$which];
             }
         }
 
-        return $flags;
+        return $added;
     }
 
     /** What it said, with a letter in the place of each time. */

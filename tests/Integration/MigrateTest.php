@@ -41,13 +41,14 @@ final class MigrateTest extends CommandTestCase
     {
         $this->make($engine);
         $this->file('00_plans', 'CREATE TABLE plans (id INT PRIMARY KEY, price INT)');
-        $this->build('01_rows', "yield Insert::create()->into('plans')->columns('id', 'price')->values(1, 10); yield Update::create()->table('plans')->set('price', 11);");
+        $this->build('01_rows', "yield Insert::create()->into('plans')->columns('id', 'price')->values(1, 10); yield Update::create()->table('plans')->set('price', 11);", down: "yield Ddl\\Table::truncate('plans');");
         $header = "SERVER/migrations_app, test\n\n";
         $where = $engine === Engine::MariaDB ? 'outside' : 'in';
         $quote = $engine === Engine::MariaDB ? '`' : '"';
 
         $this->assertSame([ExitCode::Done, <<<SQL
             -- {$header}-- PROJECT/migrations/20260101000000_plans.php, {$where} a transaction
+            -- Nothing undoes it. It has no down(), and step 1 gives none: Raw SQL does not say what undoes it.
             CREATE TABLE plans (id INT PRIMARY KEY, price INT);
 
             -- PROJECT/migrations/20260101000001_rows.php, in a transaction
@@ -93,7 +94,7 @@ final class MigrateTest extends CommandTestCase
         $question = <<<TEXT
             SERVER/migrations_app, test
 
-              20260101000000_plans, {$where} a transaction. Statements: 1.
+              20260101000000_plans, {$where} a transaction. Statements: 1. Nothing undoes it.
 
             Pending: 1. With --dry-run, it prints their SQL and runs nothing.
 

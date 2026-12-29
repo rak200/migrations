@@ -66,7 +66,7 @@ final class PrintableTest extends TestCase
     public function testAnAttemptIsNamedOnOneLine(): void
     {
         $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3')), '', '', '');
-        $attempt = new Attempt(1, "blog\n", new Version('20260101000000'), "a\x1B[2K", Direction::Up, State::Done, 1, $recorded, null, 1, 1, null, new DateTimeImmutable(), null);
+        $attempt = new Attempt(1, "blog\n", new Version('20260101000000'), "a\x1B[2K", Direction::Up, State::Done, 1, $recorded, 1, 1, null, new DateTimeImmutable(), null);
 
         $this->assertSame('blog\u{A}/20260101000000_a\u{1B}[2K', Printable::name($attempt));
         $this->assertSame('blog\u{A}/20260101000000', Printable::id($attempt));

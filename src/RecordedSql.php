@@ -40,11 +40,13 @@ final readonly class RecordedSql
      * Writes the steps as text, each with its statements, exactly as they run.
      *
      * @param list<list<PreparedStatement>> $steps
+     * @param array<string, bool>           $more  what else there is to say of them, by its name in the text
      */
-    public static function encode(array $steps): string
+    public static function encode(array $steps, array $more = []): string
     {
         return Json::encode([
             'format' => self::FORMAT,
+            ...$more,
             'steps' => Arr::map($steps, static fn (array $statements): array => Arr::map(
                 $statements,
                 static fn (PreparedStatement $statement): array => [
@@ -64,33 +66,28 @@ final readonly class RecordedSql
      */
     public static function decode(string $text, Target $target): array
     {
-        try {
-            /** @var array{format?: int, steps: list<list<array{sql: array{base64: string}|string, parameters: list<null|array{base64: string}|array{float: string}|bool|int|string>}>>} $record */
-            $record = Json::decode($text);
-        } catch (MalformedJsonException $error) {
-            throw new InvalidRecordException('The SQL recorded is not whole, or is not JSON.', previous: $error);
-        }
+        return self::steps(self::record($text), $target);
+    }
 
-        if (($record['format'] ?? null) !== self::FORMAT) {
-            throw new InvalidRecordException(
-                'The SQL was recorded in a form that this release of rak200/migrations does not read. A newer one may.'
-            );
-        }
+    /** Writes what undoes a migration, or gives null when nothing does. */
+    public static function encodeReversal(Reversal $reversal): ?string
+    {
+        return $reversal->reason === null
+            ? self::encode($reversal->steps, ['transaction' => $reversal->inTransaction, 'erases' => $reversal->erases])
+            : null;
+    }
 
-        return Arr::map($record['steps'], static fn (array $statements): array => Arr::map(
-            $statements,
-            static function (array $statement) use ($target): PreparedStatement {
-                $text = new PdoText(self::text($statement['sql']), $target->engine);
+    /**
+     * Reads back what undoes a migration.
+     *
+     * @throws InvalidRecordException when the text is in no form this release reads
+     */
+    public static function decodeReversal(string $text, Target $target): Reversal
+    {
+        $record = self::record($text);
 
-                return new PreparedStatement(
-                    $text->sql,
-                    Arr::map($statement['parameters'], self::read(...)),
-                    dialect: $target->dialect,
-                    offsets: $text->placeholders,
-                    escapes: $text->escapes
-                );
-            }
-        ));
+        // When someone wrote it by hand without them, the answer that does less.
+        return new Reversal(self::steps($record, $target), $record['transaction'] ?? false, $record['erases'] ?? true);
     }
 
     /**
@@ -119,6 +116,52 @@ final readonly class RecordedSql
         return Hash::sha256(Str::join(
             Arr::flatMap($steps, static fn (array $statements): array => Arr::map($statements, self::identify(...))),
             "\n"
+        ));
+    }
+
+    /**
+     * @return array{format: int, transaction?: bool, erases?: bool, steps: list<list<array{sql: array{base64: string}|string, parameters: list<null|array{base64: string}|array{float: string}|bool|int|string>}>>}
+     *
+     * @throws InvalidRecordException when the text is in no form this release reads
+     */
+    private static function record(string $text): array
+    {
+        try {
+            /** @var array{format?: int, transaction?: bool, erases?: bool, steps: list<list<array{sql: array{base64: string}|string, parameters: list<null|array{base64: string}|array{float: string}|bool|int|string>}>>} $record */
+            $record = Json::decode($text);
+        } catch (MalformedJsonException $error) {
+            throw new InvalidRecordException('The SQL recorded is not whole, or is not JSON.', previous: $error);
+        }
+
+        if (($record['format'] ?? null) !== self::FORMAT) {
+            throw new InvalidRecordException(
+                'The SQL was recorded in a form that this release of rak200/migrations does not read. A newer one may.'
+            );
+        }
+
+        return $record;
+    }
+
+    /**
+     * @param array{steps: list<list<array{sql: array{base64: string}|string, parameters: list<null|array{base64: string}|array{float: string}|bool|int|string>}>>, ...} $record
+     *
+     * @return list<list<PreparedStatement>>
+     */
+    private static function steps(array $record, Target $target): array
+    {
+        return Arr::map($record['steps'], static fn (array $statements): array => Arr::map(
+            $statements,
+            static function (array $statement) use ($target): PreparedStatement {
+                $text = new PdoText(self::text($statement['sql']), $target->engine);
+
+                return new PreparedStatement(
+                    $text->sql,
+                    Arr::map($statement['parameters'], self::read(...)),
+                    dialect: $target->dialect,
+                    offsets: $text->placeholders,
+                    escapes: $text->escapes
+                );
+            }
         ));
     }
 

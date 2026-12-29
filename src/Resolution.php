@@ -20,9 +20,20 @@ final readonly class Resolution
         /** Whether the database has it, as the person says. */
         public bool $isApplied,
         /**
-         * The SQL that the history then has of it. For one that is applied, that is what its file gives now,
-         * and with no file what was recorded before. For one that is not, it is the other way round.
+         * The SQL that the history then has of it, and what undoes it. For one that is applied, that is what
+         * its file gives now, and with no file what was recorded before. For one that is not, it is the other
+         * way round.
          */
         public RecordedMigration $recorded
     ) {}
+
+    /**
+     * Whether the history says already that the database has it, and only what undoes it is new.
+     *
+     * @phpstan-assert-if-true =Attempt $this->attempt
+     */
+    public function isOnlyReversal(): bool
+    {
+        return $this->isApplied && $this->attempt?->isApplied() === true;
+    }
 }

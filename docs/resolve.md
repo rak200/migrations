@@ -37,7 +37,7 @@ The SQL is what the [history](history.md) recorded, so it is there when the file
 | The database | has all of the migration | has nothing of it |
 | By hand, before that | run what is missing | undo what ran |
 | The next `migrate` | does not run it | runs all of it, from its first statement |
-| Its SQL in the history | what its file gives now, or what was recorded, when it has no file | what was recorded |
+| Its SQL in the history, and [what undoes it](reversal.md) | what its file gives now, or what was recorded, when it has no file | what was recorded |
 
 Correct the file first, when that is what failed. In the example the index is of a column that does not exist, so the file needs `plan_id` there, whichever of the two comes next.
 
@@ -62,6 +62,7 @@ The migration does not have to be a stopped one:
 | Someone made an index by hand in production, and the migration for it came later | `--applied=` on that database. The others run it |
 | A table came back from an older copy, without what a later migration did | `--rolled-back=` for each migration that is not there any more |
 | A file has [another version, or is in another module](status.md#where-a-migration-stands), and what it does ran before that | `--applied=` for the new one, and only then `--rolled-back=` for the old one. In the other order, a run between the two would apply it again |
+| A migration that ran has another way to undo it now, such as a [`down()`](reversal.md#reversiblemigration) that was written since | `--applied=`. It shows what is recorded and what the file gives, and then records that |
 
 Both can leave a [late migration](migrate.md#a-late-migration):
 
@@ -71,6 +72,7 @@ Both can leave a [late migration](migrate.md#a-late-migration):
 ## What is not recorded
 
 - **What the history says already.** It exits 0, and asks nothing.
+- **What undoes a migration that [`baseline`](baseline.md) recorded**, since its tables are older than it. That exits 0 too.
 - **Anything, while a run goes on.** That includes a runner that was killed and left its statement on the server.
 - **Anything, on a database that has tables and no history.** The history would then have that migration alone, and the others would look as if they never ran. [`baseline`](baseline.md) says it of all of them at once.
 - **That a database with no table has a migration that makes one.**
@@ -114,7 +116,8 @@ It asks nobody, in production either. That is up to the project, which can show 
 | `$migration` | its [`MigrationFile`](migrations.md#migrationfile), or its last [`Attempt`](history.md#attempt) when it has no file |
 | `$attempt` | its last attempt, or null when there was none. How many statements of it ran is in `$done` |
 | `$isApplied` | whether the database has the migration, as the person says |
-| `$recorded` | the [SQL](changes.md#recordedmigration) that the history then has of it |
+| `$recorded` | the [SQL](changes.md#recordedmigration) that the history then has of it, and what undoes it |
+| `isOnlyReversal()` | whether the history says already that the database has it, and only what undoes it is new |
 
 | Argument of `Resolver` | What it is |
 | --- | --- |

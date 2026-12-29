@@ -249,7 +249,9 @@ final readonly class Console
     /** Prints the SQL of what is pending, and runs nothing. */
     private function show(Plan $plan, Database $database): ExitCode
     {
-        $sql = Arr::map($plan->migrations, static fn (PlannedMigration $migration): string => "-- {$migration->file->path}, " . self::place($migration) . "\n" . self::written($migration->statements()));
+        $sql = Arr::map($plan->migrations, static fn (PlannedMigration $migration): string => "-- {$migration->file->path}, " . self::place($migration->inTransaction) . "\n"
+            . ($migration->reversal()->reason === null ? '' : '-- Nothing undoes it. ' . Printable::line($migration->reversal()->reason) . "\n")
+            . self::written($migration->statements()));
         ($this->out)("-- {$database->name}, {$database->environment}\n\n" . Str::join($sql) . ($sql === [] ? "-- Nothing is pending.\n" : '-- Pending: ' . Arr::count($sql) . ". Nothing ran.\n"));
 
         return ExitCode::Done;
@@ -296,7 +298,7 @@ final readonly class Console
     private function isConfirmed(Plan $plan, Database $database, Closure $read): bool
     {
         $list = Arr::map($plan->migrations, static fn (PlannedMigration $migration): string => '  ' . Printable::name($migration->file) . ', '
-            . self::place($migration) . '. Statements: ' . Arr::count($migration->statements()) . ".\n");
+            . self::place($migration->inTransaction) . '. Statements: ' . Arr::count($migration->statements()) . '.' . ($migration->reversal()->reason === null ? '' : ' Nothing undoes it.') . "\n");
 
         return $this->isYes(Str::join($list) . "\nPending: " . Arr::count($list) . ". With --dry-run, it prints their SQL and runs nothing.\n\n"
             . "Apply them to {$database->name}, {$database->environment}?", $read);
@@ -408,9 +410,10 @@ final readonly class Console
         }
 
         $resolver->record($shown);
-        ($this->out)('Recorded: the database ' . match (true) {
-            $shown instanceof Baseline => self::share($shown) . '. None of their SQL ran.',
-            default => ($shown->isApplied ? 'has ' : 'does not have ') . Printable::name($shown->migration) . '. None of its SQL ran.',
+        ($this->out)('Recorded: ' . match (true) {
+            $shown instanceof Baseline => 'the database ' . self::share($shown) . '. None of their SQL ran.',
+            $shown->isOnlyReversal() => 'what undoes ' . Printable::name($shown->migration) . '. None of its SQL ran.',
+            default => 'the database ' . ($shown->isApplied ? 'has ' : 'does not have ') . Printable::name($shown->migration) . '. None of its SQL ran.',
         } . "\n");
 
         return ExitCode::Done;
@@ -481,6 +484,13 @@ final readonly class Console
      */
     private static function question(Resolution $resolution, Database $database, bool $isLockOff): string
     {
+        if ($resolution->isOnlyReversal()) {
+            return '-- ' . Printable::name($resolution->migration) . " is applied, and its file gives something else to undo it now.\n\n"
+                . self::undoing('Recorded', $resolution->attempt->recorded->reversal())
+                . self::undoing('By its file now', $resolution->recorded->reversal())
+                . "Record what its file gives now, in {$database->name}, {$database->environment}?";
+        }
+
         $file = $resolution->migration instanceof MigrationFile ? $resolution->migration : null;
 
         [$then, $what] = match (true) {
@@ -625,6 +635,20 @@ final readonly class Console
     }
 
     /**
+     * What undoes a migration, as SQL with a comment.
+     *
+     * @param string $by what says so
+     */
+    private static function undoing(string $by, ?Reversal $reversal): string
+    {
+        $statements = $reversal?->statements() ?? [];
+
+        return $reversal !== null && $statements !== []
+            ? self::section("{$by}: this undoes it, " . self::place($reversal->inTransaction) . ($reversal->erases ? ', and can erase data' : '') . '.', $statements)
+            : "-- {$by}: " . ($reversal === null ? 'nothing undoes it' : 'there is nothing to undo') . ".\n\n";
+    }
+
+    /**
      * SQL that was recorded, under a comment, or nothing where there is none.
      *
      * @param list<PreparedStatement> $statements
@@ -640,10 +664,10 @@ final readonly class Console
         return "{$database->name}, {$database->environment}" . ($status->isBusy ? '. A run is going on, so this can change at any moment.' : '') . "\n\n";
     }
 
-    /** Where a migration runs, for a person. */
-    private static function place(PlannedMigration $migration): string
+    /** Where some SQL runs, for a person. */
+    private static function place(bool $inTransaction): string
     {
-        return ($migration->inTransaction ? 'in' : 'outside') . ' a transaction';
+        return ($inTransaction ? 'in' : 'outside') . ' a transaction';
     }
 
     /**

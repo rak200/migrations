@@ -63,6 +63,9 @@ final class ResolverTest extends TestCase
     /** The same for one alone, with the lock. */
     private const array RECORDED = ['lock', 'BEGIN', ...self::ADDED, 'COMMIT', 'release'];
 
+    /** What is recorded of a `down()` that selects 0. */
+    private const string DOWN = '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 0","parameters":[]}]]}';
+
     private TemporaryFolder $folder;
 
     /** The server of the last resolver. */
@@ -92,7 +95,9 @@ final class ResolverTest extends TestCase
     #[DataProvider('sayings')]
     public function testWhatAPersonSaysIsOneAttemptMore(?array $last, bool $hasFile, bool $isApplied, array $row): void
     {
-        $recorded = ['then' => self::recorded($this->file('then')), 'now' => self::recorded($file = $this->file('now'))];
+        $recorded = ['then' => self::recorded($this->file('then'), 'what undoes it')];
+        $file = $this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: "yield new RawSql('SELECT 0');");
+        $recorded['now'] = self::recorded($file, self::DOWN);
         $hasFile || unlink($file->path);
         $resolver = $this->resolver($last === null ? [] : [self::row($recorded['then'], $last)]);
 
@@ -116,11 +121,11 @@ final class ResolverTest extends TestCase
     /** @return iterable<string, array{null|array<string, string>, bool, bool, array{string, int, string, ?string}}> */
     public static function sayings(): iterable
     {
-        yield 'cut short, and finished by hand' => [['state' => 'running'], true, true, ['up', 3, 'now', null]];
+        yield 'cut short, and finished by hand' => [['state' => 'running'], true, true, ['up', 3, 'now', self::DOWN]];
 
         yield 'cut short, and undone by hand' => [['state' => 'running'], true, false, ['down', 3, 'then', 'what undoes it']];
 
-        yield 'stopped, and finished by hand' => [['state' => 'stopped'], true, true, ['up', 3, 'now', null]];
+        yield 'stopped, and finished by hand' => [['state' => 'stopped'], true, true, ['up', 3, 'now', self::DOWN]];
 
         yield 'stopped, and undone by hand' => [['state' => 'stopped'], true, false, ['down', 3, 'then', 'what undoes it']];
 
@@ -128,13 +133,13 @@ final class ResolverTest extends TestCase
 
         yield 'undone by hand, with its file gone' => [['state' => 'stopped'], false, false, ['down', 3, 'then', 'what undoes it']];
 
-        yield 'to be undone, and still there' => [['direction' => 'down', 'state' => 'stopped'], true, true, ['up', 3, 'now', null]];
+        yield 'to be undone, and still there' => [['direction' => 'down', 'state' => 'stopped'], true, true, ['up', 3, 'now', self::DOWN]];
 
         yield 'to be undone, and not there any more' => [['direction' => 'down', 'state' => 'running'], true, false, ['down', 3, 'then', 'what undoes it']];
 
-        yield 'made by hand, and never run' => [null, true, true, ['up', 9, 'now', null]];
+        yield 'made by hand, and never run' => [null, true, true, ['up', 9, 'now', self::DOWN]];
 
-        yield 'made by hand after it failed' => [['state' => 'failed'], true, true, ['up', 9, 'now', null]];
+        yield 'made by hand after it failed' => [['state' => 'failed'], true, true, ['up', 9, 'now', self::DOWN]];
 
         yield 'made by hand after it was undone, with its file gone' => [['direction' => 'down'], false, true, ['up', 9, 'then', 'what undoes it']];
 
@@ -166,6 +171,121 @@ final class ResolverTest extends TestCase
         yield 'it failed, and left nothing' => [['state' => 'failed'], false];
 
         yield 'it was undone' => [['direction' => 'down'], false];
+    }
+
+    /**
+     * @param array<string, string> $last what the last attempt was, as in {@see self::row()}
+     * @param null|string           $then the body of the `down()` that it had, or null for none
+     * @param null|string           $now  the same, for its file now
+     * @param null|string           $new  what is recorded then
+     */
+    #[DataProvider('reversals')]
+    public function testWhatUndoesOneThatIsAppliedCanBeRecordedAgain(array $last, ?string $then, ?string $now, ?string $new): void
+    {
+        $before = self::recorded($this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: $then));
+        // Another file, with the same SQL.
+        $after = $this->add(self::VERSION, body: "yield new RawSql('SELECT 1'); // Again.", down: $now);
+        $resolver = $this->resolver([self::row($before, $last)]);
+
+        $resolution = self::found($resolver->plan(new Version(self::VERSION), true));
+
+        $this->assertTrue($resolution->isOnlyReversal());
+        $this->assertEquals([$after, 5, self::recorded($after)], [$resolution->migration, $resolution->attempt->id, $resolution->recorded]);
+
+        $resolver->record($resolution);
+
+        $this->assertSame(self::RECORDED, $this->ran());
+        $this->assertSame([[null, self::VERSION, 'a', 'up', 3, $before->checksum, $before->sql, $new, '["RightDatabase off","resolve"]']], $this->written());
+    }
+
+    /** @return iterable<string, array{array<string, string>, null|string, null|string, null|string}> */
+    public static function reversals(): iterable
+    {
+        $down = "yield new RawSql('SELECT 0');";
+
+        yield 'a down() written since' => [[], null, $down, self::DOWN];
+
+        yield 'one that is not there any more' => [[], $down, null, null];
+
+        yield 'another one' => [['flags' => '["resolve"]'], "yield new RawSql('SELECT 2');", $down, self::DOWN];
+
+        yield 'one that has nothing to do now' => [[], $down, 'return [];', '{"format":1,"transaction":true,"erases":false,"steps":[]}'];
+
+        yield 'of one that was not undone' => [['direction' => 'down', 'state' => 'failed'], null, $down, self::DOWN];
+    }
+
+    /** @param Closure(self): list<array<string, null|int|string>> $rows writes the file, and gives what the history has of it */
+    #[DataProvider('kept')]
+    public function testWhatUndoesItIsKeptOtherwise(Closure $rows): void
+    {
+        $this->assertNull($this->resolver($rows($this))->plan(new Version(self::VERSION), true));
+    }
+
+    /** @return iterable<string, array{Closure(self): list<array<string, null|int|string>>}> */
+    public static function kept(): iterable
+    {
+        $down = "yield new RawSql('SELECT 0');";
+
+        yield 'the file gives the same' => [static function (self $test) use ($down): array {
+            $test->add(self::VERSION, body: 'return [];', down: $down);
+
+            return [self::row(self::recorded($test->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: $down)))];
+        }];
+
+        yield 'the file is gone' => [static function (self $test): array {
+            $file = $test->file('then');
+            $rows = [self::row(self::recorded($file))];
+            unlink($file->path);
+
+            return $rows;
+        }];
+
+        yield 'the file gives other SQL to apply it too' => [static function (self $test) use ($down): array {
+            $rows = [self::row(self::recorded($test->file('then')))];
+            $test->add(self::VERSION, body: "yield new RawSql('SELECT 2');", down: $down);
+
+            return $rows;
+        }];
+
+        yield 'the file gives no SQL to apply it' => [static function (self $test) use ($down): array {
+            $rows = [self::row(self::recorded($test->file('then')))];
+            $test->add(self::VERSION, body: 'yield 1;', down: $down);
+
+            return $rows;
+        }];
+
+        yield 'what it made is older than it' => [static function (self $test) use ($down): array {
+            $rows = [self::row(self::recorded($test->add(self::VERSION, body: "yield new RawSql('SELECT 1');")), ['flags' => '["baseline"]'])];
+            $test->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: $down);
+
+            return $rows;
+        }];
+    }
+
+    public function testADownThatCannotBeRenderedIsNotRecorded(): void
+    {
+        $file = $this->add(self::VERSION, down: 'yield 1;');
+
+        $this->expectExceptionObject(new InvalidMigrationException("{$file->path}, step 1 of down(): A step is a builder of a statement, or a RawSql, and this is int."));
+
+        $this->resolver([])->plan(new Version(self::VERSION), true);
+    }
+
+    /**
+     * With the rule off, a server cuts a value that does not fit, and says nothing.
+     *
+     * @param list<Rule> $off
+     */
+    #[TestWith([[], 'false'])]
+    #[TestWith([[Rule::StrictMode], 'true'])]
+    public function testItKnowsWhetherTheServerIsStrict(array $off, string $erases): void
+    {
+        $column = "Column::create('note', DataType::Int)";
+        $this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: "yield Table::alter('users')->modifyColumn({$column}->nullable(false), {$column});");
+
+        $resolution = self::found($this->resolver([], off: $off)->plan(new Version(self::VERSION), true));
+
+        $this->assertStringStartsWith('{"format":1,"transaction":false,"erases":' . $erases . ',"steps":[[{"sql":"ALTER TABLE `users` MODIFY COLUMN `note` INT NOT NULL",', (string) $resolution->recorded->downSql);
     }
 
     public function testWhatSomeoneElseSaidMeanwhileIsNoReasonToFail(): void
@@ -212,6 +332,18 @@ final class ResolverTest extends TestCase
 
         $this->expectException(ChangedPlanException::class);
         $resolver->record($applied);
+    }
+
+    public function testADownThatChangesMeanwhileCountsToo(): void
+    {
+        $this->add(self::VERSION, down: "yield new RawSql('SELECT 0');");
+        $resolver = $this->resolver([]);
+        $shown = self::found($resolver->plan(new Version(self::VERSION), true));
+        $this->add(self::VERSION, down: "yield new RawSql('SELECT -1');");
+
+        $this->expectException(ChangedPlanException::class);
+
+        $resolver->record($shown);
     }
 
     public function testAFileWithAnotherNameIsNotWhatWasShown(): void
@@ -364,7 +496,8 @@ final class ResolverTest extends TestCase
 
     public function testAnOlderDatabaseHasEachOneUpToAVersion(): void
     {
-        $files = [$this->add('20260101000000'), $this->add('20260102000000', 'blog'), $this->add('20260102000000', 'shop'), $this->add('20260103000000', 'blog')];
+        // What undoes the first would drop what is older than it.
+        $files = [$this->add('20260101000000', down: "yield new RawSql('SELECT 0');"), $this->add('20260102000000', 'blog'), $this->add('20260102000000', 'shop'), $this->add('20260103000000', 'blog')];
         // It was tried before a person knew that the database is older.
         $failed = self::row(self::recorded($this->file('then', 'wiki')), ['state' => 'failed']);
         unlink("{$this->folder->path}/modules/wiki/" . self::VERSION . '_a.php');
@@ -595,9 +728,13 @@ final class ResolverTest extends TestCase
         $this->assertSame(self::RECORDED, $this->ran());
     }
 
-    private static function recorded(MigrationFile $file): RecordedMigration
+    /** @param null|string $downSql what undoes it, where that is not what its file gives */
+    private static function recorded(MigrationFile $file, ?string $downSql = null): RecordedMigration
     {
-        return RecordedMigration::fromPlan(new PlannedMigration($file, self::target()));
+        $planned = new PlannedMigration($file, self::target());
+        $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
+
+        return $downSql === null ? $recorded : new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql, $downSql);
     }
 
     /** Writes a migration that gives a text, such as the time that it is of. */
@@ -613,11 +750,11 @@ final class ResolverTest extends TestCase
     }
 
     /** The same, for any version. Without a body, it gives a statement of its own. */
-    private function add(string $version, ?string $module = null, ?string $body = null): MigrationFile
+    private function add(string $version, ?string $module = null, ?string $body = null, ?string $down = null): MigrationFile
     {
         $folder = $module === null ? 'migrations' : "modules/{$module}";
 
-        return new MigrationFile($this->folder->migration($body ?? "yield new RawSql('SELECT \"{$module} {$version}\"');", "{$folder}/{$version}_a.php")->path, $module);
+        return new MigrationFile($this->folder->migration($body ?? "yield new RawSql('SELECT \"{$module} {$version}\"');", "{$folder}/{$version}_a.php", down: $down)->path, $module);
     }
 
     private function policy(): Policy
@@ -630,8 +767,9 @@ final class ResolverTest extends TestCase
      *
      * @param array<int, array<string, null|int|string>>|Closure(): Answer $rows    what the history has, or what it has each time it is read
      * @param array<string, Answer|Closure(): Answer>                      $answers
+     * @param list<Rule>                                                   $off     the rules that are off, beside the one of the name
      */
-    private function resolver(array|Closure $rows, array $answers = []): Resolver
+    private function resolver(array|Closure $rows, array $answers = [], array $off = []): Resolver
     {
         $this->said = '';
         $this->pauses = [];
@@ -648,7 +786,7 @@ final class ResolverTest extends TestCase
             'INSERT INTO `app`.`migrations_history`' => 7,
             'UPDATE `app`.`migrations_history`' => 1,
         ]);
-        $policy = $this->policy();
+        $policy = $this->policy()->turnOff(Rule::RightDatabase, ...$off);
         $database = new Database(new Connection($this->pdo, 'test'), $policy);
         $this->pdo->ran = [];
 
@@ -755,7 +893,7 @@ final class ResolverTest extends TestCase
             'dialect' => 'mariadb',
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
-            'down_sql' => 'what undoes it',
+            'down_sql' => $recorded->downSql,
             'statements_total' => 2,
             'statements_done' => 1,
             'error_code' => null,

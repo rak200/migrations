@@ -9,10 +9,12 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\InvalidRecordException;
 use Rak200\Migrations\RecordedSql;
+use Rak200\Migrations\Reversal;
 use Rak200\Migrations\Target;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
+use function count;
 use function hash;
 use function ini_get;
 use function ini_set;
@@ -45,6 +47,25 @@ final class RecordedSqlTest extends TestCase
             [],
             RecordedSql::decode($text, self::target())[2],
         ]));
+    }
+
+    public function testItWritesWhatUndoesThemInTheSameForm(): void
+    {
+        $reversal = new Reversal([[new PreparedStatement('DROP TABLE a')], []], true, false);
+        $text = RecordedSql::encodeReversal($reversal);
+
+        $this->assertSame('{"format":1,"transaction":true,"erases":false,"steps":[[{"sql":"DROP TABLE a","parameters":[]}],[]]}', $text);
+
+        $read = RecordedSql::decodeReversal($text, self::target());
+
+        $this->assertSame([true, false, null, 2, 'DROP TABLE a'], [$read->inTransaction, $read->erases, $read->reason, count($read->steps), $read->statements()[0]->sql]);
+        $this->assertNull(RecordedSql::encodeReversal(new Reversal(reason: 'why')));
+    }
+
+    /** As in a row that someone wrote by hand. */
+    public function testAReversalThatDoesNotSayItIsReadAsTheOneToTakeMoreCareWith(): void
+    {
+        $this->assertEquals(new Reversal([], false, true), RecordedSql::decodeReversal('{"format":1,"steps":[]}', self::target()));
     }
 
     #[DataProvider('values')]
@@ -121,10 +142,16 @@ final class RecordedSqlTest extends TestCase
     #[DataProvider('unreadable')]
     public function testItRefusesWhatItCannotRead(string $text, string $message): void
     {
-        $this->expectException(InvalidRecordException::class);
-        $this->expectExceptionMessage($message);
+        try {
+            RecordedSql::decode($text, self::target());
+            $this->fail('It was read.');
+        } catch (InvalidRecordException $error) {
+            $this->assertStringContainsString($message, $error->getMessage());
+        }
 
-        RecordedSql::decode($text, self::target());
+        $this->expectExceptionObject($error);
+
+        RecordedSql::decodeReversal($text, self::target());
     }
 
     /** @return iterable<string, array{string, string}> */

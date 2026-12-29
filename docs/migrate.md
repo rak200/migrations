@@ -7,7 +7,7 @@ $ vendor/bin/migrations migrate --connection=production
 db-1/app, production
 
   20261217090000_create_plans, outside a transaction. Statements: 1.
-  20261218101500_add_plan_to_users, outside a transaction. Statements: 1.
+  20261218101500_add_plan_to_users, outside a transaction. Statements: 1. Nothing undoes it.
 
 Pending: 2. With --dry-run, it prints their SQL and runs nothing.
 
@@ -24,14 +24,14 @@ Apply them to db-1/app, production? Type yes: yes
 Applied: 2.
 ```
 
-A statement that takes more than a second has [what it waits for](runs.md#what-a-run-waits-for) under it. With nothing pending, `migrate` writes nothing, and exits 0.
+`Nothing undoes it` says that [no way back](reversal.md) is recorded for a migration, such as one in raw SQL with no `down()`. It is applied all the same. A statement that takes more than a second has [what it waits for](runs.md#what-a-run-waits-for) under it. With nothing pending, `migrate` writes nothing, and exits 0.
 
 ## Its options
 
 | Option | What it does |
 | --- | --- |
 | `--connection=` | says which connection of the [policy file](policy.md#policy). Without it, `default` |
-| `--dry-run` | prints the SQL of what is pending, and whether each migration runs in a transaction. Nothing runs, and nothing is written |
+| `--dry-run` | prints the SQL of what is pending, whether each migration runs in a transaction, and why nothing undoes it, when that is so. Nothing runs, and nothing is written |
 | `--lock-timeout=` | how long a statement [waits for a lock](runs.md#waiting-for-a-lock) in this run, such as `10s`, or `none` |
 | `--allow-out-of-order=` | the versions of the [late migrations](#a-late-migration) that may run, with a comma between two |
 | `-v` | shows what the driver says of [a failure to connect](connection.md#when-it-cannot-connect) |

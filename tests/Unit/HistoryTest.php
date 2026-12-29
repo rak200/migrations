@@ -145,8 +145,7 @@ final class HistoryTest extends TestCase
             Direction::Down,
             State::Failed,
             3,
-            new RecordedMigration(new Target(new MariaDbDialect('12.3.9')), 'the checksum', 'the file', $sql),
-            'what undoes it',
+            new RecordedMigration(new Target(new MariaDbDialect('12.3.9')), 'the checksum', 'the file', $sql, 'what undoes it'),
             5,
             4,
             '1205',
@@ -162,7 +161,7 @@ final class HistoryTest extends TestCase
 
         $attempt = $history->attempts()[0];
 
-        $this->assertSame([null, State::Running, null, null, null, []], [$attempt->module, $attempt->state, $attempt->finishedAt, $attempt->errorCode, $attempt->downSql, $attempt->flags]);
+        $this->assertSame([null, State::Running, null, null, null, []], [$attempt->module, $attempt->state, $attempt->finishedAt, $attempt->errorCode, $attempt->recorded->downSql, $attempt->flags]);
         $this->assertEquals(new Target(new PostgresDialect('18.7')), $attempt->recorded->target);
     }
 
@@ -432,9 +431,9 @@ final class HistoryTest extends TestCase
         putenv('USERNAME=other');
         [$history, $pdo] = self::history(Engine::MariaDB, [self::MARIADB_START => 7]);
         $sql = RecordedSql::encode([[new PreparedStatement('SELECT 1', []), new PreparedStatement('SELECT 2', [])], [new PreparedStatement('SELECT 3', [])]]);
-        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'the checksum', 'the file', $sql);
+        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'the checksum', 'the file', $sql, 'what undoes it');
 
-        $this->assertSame(7, $history->start(new MigrationFile('blog/20261226120000_add_plans.php', 'blog'), Direction::Up, 3, $recorded, 'what undoes it', ['--allow-out-of-order=20261226120000', 'more']));
+        $this->assertSame(7, $history->start(new MigrationFile('blog/20261226120000_add_plans.php', 'blog'), Direction::Up, 3, $recorded, ['--allow-out-of-order=20261226120000', 'more']));
         $this->assertSame([[self::MARIADB_START, [
             'blog',
             '20261226120000',

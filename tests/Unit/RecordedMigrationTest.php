@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\Reversal;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
@@ -66,6 +67,29 @@ final class RecordedMigrationTest extends TestCase
         $this->assertSame($checksum, RecordedMigration::fromPlan($planned)->fileChecksum);
     }
 
+    public function testItRecordsWhatUndoesItTooWhenItIsGiven(): void
+    {
+        $planned = new PlannedMigration($this->folder->migration(self::BODY, down: "yield new RawSql('SELECT 0');"), self::target());
+
+        $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
+
+        $this->assertSame('{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 0","parameters":[]}]]}', $recorded->downSql);
+        $this->assertSame([['SELECT 0'], false, true], [self::sql($recorded->reversal()?->statements() ?? []), $recorded->reversal()?->inTransaction, $recorded->reversal()?->erases]);
+        // What applies it is the same with it and without.
+        $this->assertEquals(RecordedMigration::fromPlan($planned), new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql));
+    }
+
+    public function testNothingIsRecordedWhereNothingUndoesIt(): void
+    {
+        $planned = new PlannedMigration($this->folder->migration(self::BODY), self::target());
+
+        foreach ([null, $planned->reversal(), new Reversal(reason: 'why')] as $reversal) {
+            $recorded = RecordedMigration::fromPlan($planned, $reversal);
+
+            $this->assertSame([null, null], [$recorded->downSql, $recorded->reversal()]);
+        }
+    }
+
     #[DataProvider('same')]
     public function testTheSameSqlIsNoDifference(string $body): void
     {
@@ -80,6 +104,14 @@ final class RecordedMigrationTest extends TestCase
         yield 'the same file' => [self::BODY];
 
         yield 'an edit that gives it' => ["yield new RawSql(mariadb: ['SELECT 1', 'SELECT 2', 'SELECT 3'], pgsql: []); // all in one step"];
+    }
+
+    /** Not even one that cannot be rendered: it says nothing of what ran. */
+    public function testAnotherWayToUndoItIsNoDifference(): void
+    {
+        $recorded = $this->record(self::BODY);
+
+        $this->assertNull($recorded->compare($this->folder->migration(self::BODY, down: 'yield 1;')));
     }
 
     public function testAnEditThatGivesOtherSqlIsADifference(): void
@@ -125,7 +157,7 @@ final class RecordedMigrationTest extends TestCase
         $this->assertSame([], $sameFile->now);
         $this->assertStringContainsString('Its placeholders and its values do not match', (string) $sameFile->error?->getMessage());
         $this->assertTrue($edited?->edited);
-        $this->assertStringStartsWith("{$file->path}, line 14: syntax error", (string) $edited->error?->getMessage());
+        $this->assertStringStartsWith("{$file->path}, line 18: syntax error", (string) $edited->error?->getMessage());
     }
 
     public function testItIsRenderedForTheServerOfThen(): void

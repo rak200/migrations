@@ -84,6 +84,18 @@ final class LintTest extends TestCase
         $this->assertCount(0, new Lint(self::targets(), [$file], [Rule::NoDrop])->errors);
     }
 
+    public function testWhatIsWrongInADownIsAnErrorAndToHaveNoneIsNot(): void
+    {
+        $file = $this->folder->migration("yield new RawSql('SELECT 1', 'SELECT 1');", down: "yield new RawSql('SELECT 1', 'SELECT ?');");
+
+        $errors = new Lint(self::targets(), [$file])->errors;
+
+        $this->assertCount(1, $errors);
+        $this->assertStringStartsWith("{$file->path}, step 1 of down(): Its placeholders and its values do not match, 1 to 0", $errors[0]);
+        $this->assertStringEndsWith(' (on PostgreSQL)', $errors[0]);
+        $this->assertSame([], $this->lint("yield new RawSql('SELECT 1', 'SELECT 1');")->warnings);
+    }
+
     public function testItWarnsOfOneThatAsksForNoTransactionOnBothServers(): void
     {
         $file = $this->folder->migration("yield new RawSql(['SELECT 1', 'UPDATE a SET b = 1'], ['ALTER TABLE a ADD b INT', 'UPDATE a SET b = 1']);", interface: NonTransactionalMigration::class);

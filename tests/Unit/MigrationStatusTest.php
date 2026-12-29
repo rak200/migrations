@@ -64,6 +64,6 @@ final class MigrationStatusTest extends TestCase
     {
         $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
 
-        return new Attempt(1, 'blog', new Version('20260101000000'), 'a', $direction, $state, 1, $recorded, null, 2, 1, $code, new DateTimeImmutable('2026-12-26 14:18:59.9', new DateTimeZone('UTC')), null, $flags);
+        return new Attempt(1, 'blog', new Version('20260101000000'), 'a', $direction, $state, 1, $recorded, 2, 1, $code, new DateTimeImmutable('2026-12-26 14:18:59.9', new DateTimeZone('UTC')), null, $flags);
     }
 }

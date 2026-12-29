@@ -47,11 +47,14 @@ final readonly class Plan
         array $transactionless = []
     ) {
         $this->migrations = Arr::map($files, static function (MigrationFile $file) use ($target, $off, $transactionless): PlannedMigration {
-            $migration = new PlannedMigration($file, $target, $transactionless);
+            $migration = new PlannedMigration($file, $target, $transactionless, !Arr::contains($off, Rule::StrictMode));
 
             if (!Arr::contains($off, Rule::NoDrop)) {
                 DropGuard::check($migration, $target->engine);
             }
+
+            // It is recorded with the migration, so what is wrong in a down() has to be known now too.
+            $migration->reversal();
 
             return $migration;
         });

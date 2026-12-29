@@ -563,7 +563,7 @@ final class StatusTest extends TestCase
         ?string $name = null,
         array $flags = []
     ): Attempt {
-        return new Attempt(1, $file->module, $file->version, $name ?? $file->name, $direction, $state, 1, $recorded ?? self::recorded($file, $target), null, $total, $done, $code, new DateTimeImmutable('2026-12-26 14:18:40', new DateTimeZone('UTC')), null, $flags);
+        return new Attempt(1, $file->module, $file->version, $name ?? $file->name, $direction, $state, 1, $recorded ?? self::recorded($file, $target), $total, $done, $code, new DateTimeImmutable('2026-12-26 14:18:40', new DateTimeZone('UTC')), null, $flags);
     }
 
     /** @return list<string> where each one stands, and its name */

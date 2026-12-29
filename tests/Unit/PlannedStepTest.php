@@ -15,7 +15,10 @@ use Rak200\SqlBuilder\Common\Expr;
 use Rak200\SqlBuilder\Common\Statement;
 use Rak200\SqlBuilder\Ddl\Column;
 use Rak200\SqlBuilder\Ddl\Enum\DataType;
+use Rak200\SqlBuilder\Ddl\Enum\Privilege;
+use Rak200\SqlBuilder\Ddl\Grant;
 use Rak200\SqlBuilder\Ddl\Index;
+use Rak200\SqlBuilder\Ddl\IrreversibleException;
 use Rak200\SqlBuilder\Ddl\Table;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
@@ -216,6 +219,56 @@ final class PlannedStepTest extends TestCase
         $step = new PlannedStep(Index::create('CREATE INDEX CONCURRENTLY ')->table('users')->columns(['id']), self::postgres());
 
         $this->assertCount(1, $step->statements);
+    }
+
+    public function testItsBuilderSaysWhatUndoesIt(): void
+    {
+        $step = new PlannedStep(Table::alter('users')->addColumn(Column::create('a', DataType::Int))->index(self::index()), self::postgres());
+
+        $this->assertSame(['DROP INDEX "ix"', 'ALTER TABLE "users" DROP COLUMN "a"'], self::sql($step->reverse(self::postgres())));
+    }
+
+    public function testWithNothingToRunThereIsNothingToUndo(): void
+    {
+        $step = new PlannedStep(new RawSql(mariadb: [], pgsql: 'SELECT 1'), self::mariaDb());
+
+        $this->assertSame([], $step->reverse(self::mariaDb())->statements);
+    }
+
+    #[DataProvider('irreversible')]
+    public function testItSaysWhyNothingUndoesIt(RawSql|Statement $source, string $message): void
+    {
+        $step = new PlannedStep($source, self::mariaDb());
+
+        $this->expectExceptionObject(new IrreversibleException($message));
+
+        $step->reverse(self::mariaDb());
+    }
+
+    /** @return iterable<string, array{RawSql|Statement, string}> */
+    public static function irreversible(): iterable
+    {
+        $older = 'With IF NOT EXISTS, what is there can be older than the migration, and it would be dropped too.';
+
+        yield 'raw SQL' => [new RawSql('SELECT 1'), 'Raw SQL does not say what undoes it.'];
+
+        yield 'a builder of rows' => [Update::create()->table('users')->set('a', 1), 'A builder that reads or writes rows does not say what undoes it.'];
+
+        yield 'what its builder does not hold' => [Table::drop('users'), 'DROP TABLE holds no definition of users, so it cannot be reversed.'];
+
+        yield 'a privilege' => [Grant::create(Privilege::Select)->on('users')->to('app'), 'GRANT does not hold which of its privileges the users had already, and a REVOKE would take those too.'];
+
+        yield 'a table that can be older' => [Table::create('users')->ifNotExists()->column(Column::create('id', DataType::Int)), $older];
+
+        yield 'an index that can be older, beside a column' => [Table::alter('users')->index(self::index()->ifNotExists())->addColumn(Column::create('a', DataType::Int)), $older];
+    }
+
+    /** An index of a new table is as new as the table, and a name is only a name. */
+    public function testWhatIsNewIsUndoneWhateverItsNameIs(): void
+    {
+        $table = Table::create('IF EXISTS')->column(Column::create('id', DataType::Int))->index(self::index()->table('IF EXISTS')->ifNotExists());
+
+        $this->assertSame(['DROP TABLE "IF EXISTS"'], self::sql(new PlannedStep($table, self::postgres())->reverse(self::postgres())));
     }
 
     private static function index(): Index
