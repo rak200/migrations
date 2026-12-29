@@ -453,8 +453,9 @@ final class HistoryTest extends DatabaseTestCase
     /** Makes a database, and gives a connection to it. */
     private function make(Engine $engine, string $database): PDO
     {
+        $administrator = $this->administrator($engine);
         $this->engine = $engine;
-        $this->administrator($engine)->exec("CREATE DATABASE {$database}");
+        $administrator->exec("CREATE DATABASE {$database}");
 
         return $this->administrator($engine, $database);
     }

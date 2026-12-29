@@ -31,15 +31,15 @@ The time is when the last attempt of the migration began.
 
 - **A run that is going on is known by its [lock](runs.md#the-lock).** When the lock is free, what the history still has as running was cut short, and is `stopped`. With [`Rule::OneRun`](policy.md#rule) off there is no lock, and the message says that a run can be at it still.
 - **On PostgreSQL, a migration in a transaction is `pending` until it ends**, since nobody else sees its row before that. If its runner dies, the server undoes all of it, and it is pending again.
-- **What a person said is marked.** The line of a migration that [`resolve`](resolve.md) recorded ends in `(recorded by resolve)`.
+- **What a person said is marked.** The line of a migration that [`resolve`](resolve.md) recorded ends in `(recorded by resolve)`, and of one that [`baseline`](baseline.md) did, in `(recorded by baseline)`.
 
-One more thing stops a run: **a database that has tables, and no history of what made them**, when something is pending. The first migrations would make tables that are there already. These do not count:
+One more thing stops a run: **a database that has tables, and no history of what made them**, or one with no rows, when something is pending. The first migrations would make tables that are there already. [`baseline`](baseline.md) records which migrations the database has. These tables do not count:
 
 - the tables of an extension of PostgreSQL, such as PostGIS;
 - on MariaDB, the tables in other databases of the server;
 - all of them, when another project has a history of its own in the database, since they can be of that one.
 
-But when that other history has one of these migrations, with the same SQL, and there are tables where a new one would go, it can be the history of this very project, from before its policy [gave it another place](history.md#where-it-is). All of them would run again, so that stops a run too. The same project in a schema for each client, on PostgreSQL, is no such case: the schema of a new client has no table yet.
+But when that other history has one of these migrations, with the same SQL, and there are tables where a new one would go, it can be the history of this very project, from before its policy [gave it another place](history.md#where-it-is). All of them would run again, so that stops a run too, until the policy says where that history is. If it is not of this project, `baseline` records which ones ran here. The same project in a schema for each client, on PostgreSQL, is no such case: the schema of a new client has no table yet.
 
 ## In a pipeline
 

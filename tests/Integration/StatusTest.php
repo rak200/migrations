@@ -141,7 +141,7 @@ final class StatusTest extends CommandTestCase
     }
 
     /** @param string $sql what makes tables with no migration */
-    #[DataProvider('tables')]
+    #[DataProvider('olderTables')]
     public function testTablesWithNoHistoryStopWhatIsPending(Engine $engine, string $sql, ExitCode $code, string $calls = ''): void
     {
         $this->make($engine);
@@ -156,7 +156,7 @@ final class StatusTest extends CommandTestCase
     }
 
     /** @return iterable<string, array{0: Engine, 1: string, 2: ExitCode, 3?: string}> */
-    public static function tables(): iterable
+    public static function olderTables(): iterable
     {
         yield 'MariaDB' => [Engine::MariaDB, 'CREATE TABLE plans (id INT)', ExitCode::Failed];
 

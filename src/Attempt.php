@@ -23,6 +23,14 @@ final readonly class Attempt
     public const string RESOLVED = 'resolve';
 
     /**
+     * The flag of one that a person recorded with `baseline`, for a database that is older than it. Nothing
+     * ran in it.
+     *
+     * @internal
+     */
+    public const string BASELINED = 'baseline';
+
+    /**
      * The flag of one that stopped in a transaction. What ran of it was undone, but for the rows that it
      * wrote to a table with no transactions.
      *
@@ -65,8 +73,8 @@ final readonly class Attempt
         public ?DateTimeImmutable $finishedAt,
         /**
          * What else there is to know of it: what the run was given that changes what it may do, such as
-         * `NoDrop off`, `in a transaction` for one that stopped in one, and `resolve` for one that a person
-         * recorded.
+         * `NoDrop off`, `in a transaction` for one that stopped in one, and `resolve` or `baseline` for one
+         * that a person recorded.
          *
          * @var list<string>
          */

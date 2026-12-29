@@ -256,6 +256,21 @@ abstract class CommandTestCase extends DatabaseTestCase
         };
     }
 
+    /** @return list<mixed> each attempt: the name, the run, the direction, the state, and how many statements ran */
+    final protected function attempts(string $name = '%'): array
+    {
+        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT CONCAT(name, ' ', batch, ' ', direction, ' ', state, ' ', statements_done, '/', statements_total) FROM {$this->history()} WHERE name LIKE '{$name}' ORDER BY id");
+    }
+
+    /** @return list<mixed> every table of the database, the history included */
+    final protected function tables(): array
+    {
+        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND " . match ($this->engine()) {
+            Engine::MariaDB => 'table_schema = DATABASE()',
+            Engine::PostgreSQL => "table_schema NOT IN ('pg_catalog', 'information_schema')",
+        } . ' ORDER BY 1');
+    }
+
     /**
      * Writes the policy file of the project, and gives its path.
      *

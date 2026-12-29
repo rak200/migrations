@@ -236,14 +236,14 @@ final class HistoryTableTest extends TestCase
     /** @return iterable<string, array{Engine, SchemaNames, string, list<string>}> */
     public static function older(): iterable
     {
-        $sql = "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ?) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ?)";
-        $values = ['my/app', 'my/app', 'my/app_migrations', 'rak200/migrations, format %'];
+        $sql = "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ? AND NOT (table_schema = ? AND table_name = ?)) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ? AND NOT (table_schema = ? AND table_name = ?))";
+        $values = ['my/app', 'my/app', 'blog_history', 'my/app', 'my/app_migrations', 'rak200/migrations, format %', 'my/app', 'blog_history'];
 
         yield 'MariaDB' => [Engine::MariaDB, SchemaNames::Prefix, $sql, $values];
 
         yield 'MariaDB, where a schema is a database' => [Engine::MariaDB, SchemaNames::Database, $sql, $values];
 
-        yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, self::PGSQL_TABLES . ") AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'r' AND obj_description(oid, 'pg_class') LIKE ?)", ['rak200/migrations, format %']];
+        yield 'PostgreSQL' => [Engine::PostgreSQL, SchemaNames::Prefix, self::PGSQL_TABLES . " AND NOT (n.nspname = ? AND c.relname = ?)) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND obj_description(c.oid, 'pg_class') LIKE ? AND NOT (n.nspname = ? AND c.relname = ?))", ['blog', 'history', 'rak200/migrations, format %', 'blog', 'history']];
     }
 
     #[DataProvider('engines')]

@@ -40,14 +40,18 @@ final readonly class MigrationStatus implements Stringable
         $time = $attempt === null ? '' : Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC';
 
         $notes = match (true) {
-            $attempt === null, !$this->standing->isPending() => [],
+            // With baseline, a person said that it never ran.
+            $attempt === null, !$this->standing->isPending(), Arr::contains($attempt->flags, Attempt::BASELINED) => [],
             $attempt->state !== State::Failed => ['undone'],
             $attempt->errorCode === null => ['failed'],
             default => ['failed, with the error ' . Printable::line($attempt->errorCode)],
         };
 
-        if ($attempt !== null && Arr::contains($attempt->flags, Attempt::RESOLVED)) {
-            $notes[] = 'recorded by resolve';
+        // Each of these flags is the verb that a person typed.
+        foreach ([Attempt::RESOLVED, Attempt::BASELINED] as $verb) {
+            if ($attempt !== null && Arr::contains($attempt->flags, $verb)) {
+                $notes[] = "recorded by {$verb}";
+            }
         }
 
         return Str::padEnd($this->standing->value, 9) . Str::padEnd($time, 22) . $this->name . ($notes === [] ? '' : ' (' . Str::join($notes, ', ') . ')');

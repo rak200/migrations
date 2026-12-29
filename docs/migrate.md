@@ -54,7 +54,7 @@ While a person reads, another run can end, or a file can change. So once the run
 
 ## Before anything runs
 
-The run takes [the lock](runs.md#the-lock), and compares the database with the files, as [`status`](status.md) does. It also renders [every statement of every pending migration](plan.md). When something is wrong, nothing runs, and the message has every reason: a migration that was edited, renamed or left halfway, a late one, a statement that the plan refuses, or tables that no history tells of.
+The run takes [the lock](runs.md#the-lock), and compares the database with the files, as [`status`](status.md) does. It also renders [every statement of every pending migration](plan.md). When something is wrong, nothing runs, and the message has every reason: a migration that was edited, renamed or left halfway, a late one, a statement that the plan refuses, or [tables that no history tells of](baseline.md).
 
 An applied migration that has no file any more is only a warning.
 

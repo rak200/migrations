@@ -72,7 +72,7 @@ Both can leave a [late migration](migrate.md#a-late-migration):
 
 - **What the history says already.** It exits 0, and asks nothing.
 - **Anything, while a run goes on.** That includes a runner that was killed and left its statement on the server.
-- **Anything, on a database that has tables and no history.** The history would then have that migration alone, and the others would look as if they never ran.
+- **Anything, on a database that has tables and no history.** The history would then have that migration alone, and the others would look as if they never ran. [`baseline`](baseline.md) says it of all of them at once.
 - **That a database with no table has a migration that makes one.**
 
 ## In the history
@@ -105,7 +105,7 @@ if ($resolution !== null) {
 }
 ```
 
-`plan()` writes nothing, and gives null when the history says so already. Its third argument is the module, where more than one has that version. `record()` writes what `plan()` gave, and throws a `ChangedPlanException` when that is not how it is any more.
+`plan()` writes nothing, and gives null when the history says so already. Its third argument is the module, where more than one has that version. `record()` writes what `plan()` gave, and throws a `ChangedPlanException` when that is not how it is any more. A third method, `baseline()`, is for [a database older than its migrations](baseline.md#resolverbaseline).
 
 It asks nobody, in production either. That is up to the project, which can show a person the `Resolution` first:
 
@@ -122,7 +122,7 @@ It asks nobody, in production either. That is up to the project, which can show 
 | `?Closure $say` | takes the text that says that another session has a lock on the history |
 | `?Closure $pause` | lets some seconds pass before a new try, in the place of `sleep()` |
 
-Both methods throw:
+They throw:
 
 | Exception | When |
 | --- | --- |

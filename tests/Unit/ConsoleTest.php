@@ -62,6 +62,9 @@ final class ConsoleTest extends TestCase
         bin/migrations resolve [--connection=<name>] [--applied=<version>] [--rolled-back=<version>] [-v] [--config=<file>]
             Shows what ran of a migration that stopped halfway, and exits 1 when there is one. With --applied=, it records that the database has a migration, and with --rolled-back= that it does not. None of its SQL runs. In production, only a person at a terminal can say so.
 
+        bin/migrations baseline [--connection=<name>] --to=<version|none> [-v] [--config=<file>]
+            For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.
+
         bin/migrations watch [--connection=<name>] [-v] [--config=<file>]
             Says what a run is doing on the server, and what it waits for, until it ends.
 
@@ -912,19 +915,22 @@ final class ConsoleTest extends TestCase
         $this->assertCount(2, self::added());
     }
 
-    #[TestWith(['--applied=20260101000000'])]
-    #[TestWith(['--rolled-back=20260102000000'])]
-    public function testWhatTheHistorySaysAlreadyIsNoQuestion(string $typed): void
+    #[TestWith(['resolve', '--applied=20260101000000'])]
+    #[TestWith(['resolve', '--rolled-back=20260102000000'])]
+    #[TestWith(['baseline', '--to=20260101000000'])]
+    public function testWhatTheHistorySaysAlreadyIsNoQuestion(string $verb, string $typed): void
     {
         $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'));
         $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php');
         $this->connections(['default' => self::database([$ran])]);
         $this->read = static fn (): never => throw new LogicException('It asked.');
 
-        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nThe history says that already, so there is nothing to record.\n", ''], $this->type('resolve', $typed));
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nThe history says that already, so there is nothing to record.\n", ''], $this->type($verb, $typed));
     }
 
-    public function testWhatChangedWhileAPersonReadIsShownAgain(): void
+    #[TestWith(['resolve', '--applied=20260101000000'])]
+    #[TestWith(['baseline', '--to=20260101000000'])]
+    public function testWhatChangedWhileAPersonReadIsShownAgain(string $verb, string $typed): void
     {
         $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
         $this->connections(['default' => self::database([], more: self::RUN)]);
@@ -934,13 +940,15 @@ final class ConsoleTest extends TestCase
             return 'yes';
         };
 
-        [$code, $out, $err] = $this->type('resolve', '--applied=20260101000000');
+        [$code, $out, $err] = $this->type($verb, $typed);
 
         $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n"], [$code, $out]);
-        $this->assertStringEndsWith("Type yes: \nWhat was shown is not so any more, so nothing was recorded. Someone else settled it, a run was at it, or its file changed.\n\nThis shows what there is now, and asks again:\n\n  bin/migrations resolve --applied=20260101000000\n", $err);
+        $this->assertStringEndsWith("Type yes: \nWhat was shown is not so any more, so nothing was recorded. Someone else settled it, a run was at it, or a file changed.\n\nThis shows what there is now, and asks again:\n\n  bin/migrations {$verb} {$typed}\n", $err);
     }
 
-    public function testNothingIsRecordedWhileARunIsGoingOn(): void
+    #[TestWith(['resolve', '--applied=20260101000000'])]
+    #[TestWith(['baseline', '--to=none'])]
+    public function testNothingIsRecordedWhileARunIsGoingOn(string $verb, string $typed): void
     {
         $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
         $this->connections(['test' => self::database([], self::IDLE)]);
@@ -952,7 +960,7 @@ final class ConsoleTest extends TestCase
 
               bin/migrations watch --connection=test
 
-            TEXT], $this->type('resolve', '--connection=test', '--applied=20260101000000'));
+            TEXT], $this->type($verb, '--connection=test', $typed));
     }
 
     #[TestWith(['', '--applied and --rolled-back say the opposite of each other, so it takes one of them.', '--applied=20260101000000', '--rolled-back=20260101000000'])]
@@ -970,6 +978,83 @@ final class ConsoleTest extends TestCase
               bin/migrations resolve [--connection=<name>] [--applied=<version>] [--rolled-back=<version>] [-v] [--config=<file>]
 
             TEXT], $this->type('resolve', ...$typed));
+    }
+
+    /**
+     * @param string             $lists what a person reads before the question
+     * @param list<list<string>> $added what is recorded after a yes
+     */
+    #[DataProvider('baselines')]
+    public function testOfAnOlderDatabaseAPersonSaysWhatItHas(string $to, string $lists, string $share, array $added): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'modules/blog/20260101000000_a.php');
+        $this->folder->migration("yield new RawSql('SELECT 2');", 'modules/shop/20260102000000_b.php');
+        $database = str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([], more: self::RUN . "'SELECT EXISTS' => 1, "));
+        $this->connections(['default' => $database], folder: 'modules/*');
+        $said = "db-1/app, production\n\n";
+        $asked = "{$lists}Record that db-1/app, production, has {$share} migrations? Type yes: \n";
+        $recorded = "Recorded: the database has {$share} migrations. None of their SQL ran.\n";
+
+        $this->assertSame([ExitCode::Failed, $said, "The policy file does not say that production is for development, so a person has to say this at a terminal, and there is none here. Nothing was recorded.\n"], $this->type('baseline', $to));
+        $this->assertSame([], self::added());
+
+        $this->read = static fn (): string => 'no';
+        $this->assertSame([ExitCode::Failed, $said, "{$asked}Nobody said yes, so nothing was recorded.\n"], $this->type('baseline', $to));
+        $this->assertSame([], self::added());
+
+        $this->read = static fn (): string => 'yes';
+        $this->assertSame([ExitCode::Done, "{$said}{$recorded}", $asked], $this->type('baseline', $to));
+        $this->assertSame($added, self::added());
+
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+        $this->connections(['default' => $database], '->development("production")', 'modules/*');
+        $this->assertSame([ExitCode::Done, "{$said}{$lists}{$recorded}", ''], $this->type('baseline', $to));
+        $this->assertSame($added, self::added());
+    }
+
+    /** @return iterable<string, array{string, string, string, list<list<string>>}> */
+    public static function baselines(): iterable
+    {
+        $has = "The database has these, and no run applies them:\n\n";
+        $lacks = "The database does not have these, and the next run applies them:\n\n";
+        [$first, $second] = ["  blog/20260101000000_a\n", "  shop/20260102000000_b\n"];
+        $rows = [['blog', '20260101000000', 'a', 'up'], ['shop', '20260102000000', 'b', 'up']];
+
+        yield 'the first' => ['--to=20260101000000', "{$has}{$first}\n{$lacks}{$second}\n", '1 of 2', [$rows[0]]];
+
+        yield 'both' => ['--to=20260102000000', "{$has}{$first}{$second}\n", '2 of 2', $rows];
+
+        yield 'none' => ['--to=none', "{$lacks}{$first}{$second}\n", '0 of 2', [['blog', '20260101000000', 'a', 'down'], ['shop', '20260102000000', 'b', 'down']]];
+    }
+
+    #[TestWith(['', 'baseline needs --to=, with the version of the last migration that the database has, or none.'])]
+    #[TestWith(['', "A version is a UTC time in 14 digits, such as 20261216143000; 'blog/20260101000000' is not.", '--to=blog/20260101000000'])]
+    #[TestWith(["db-1/app, production\n\n", 'There is no migration 20260102000000 in the folders.', '--to=20260102000000'])]
+    public function testBaselineSaysWhatItCannotTake(string $out, string $message, string ...$typed): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->connections(['default' => $out === '' ? 'throw new LogicException("It connected.")' : self::database([])]);
+
+        $this->assertSame([ExitCode::Usage, $out, <<<TEXT
+            {$message}
+
+              bin/migrations baseline [--connection=<name>] --to=<version|none> [-v] [--config=<file>]
+
+            TEXT], $this->type('baseline', ...$typed));
+    }
+
+    public function testBaselineAfterOneRanIsRefused(): void
+    {
+        $this->connections(['default' => self::database([self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'))])]);
+
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", <<<'TEXT'
+            The history says already that the database has 20260101000000_a, and baseline is only for one that says nothing. resolve takes each migration by itself, with --applied= or --rolled-back=.
+
+            When it is corrected, type this again:
+
+              bin/migrations baseline --to=none
+
+            TEXT], $this->type('baseline', '--to=none'));
     }
 
     /**
@@ -1053,6 +1138,7 @@ final class ConsoleTest extends TestCase
     #[TestWith(['status', ' [--check]'])]
     #[TestWith(['resolve', ' [--applied=<version>] [--rolled-back=<version>]'])]
     #[TestWith(['resolve', ' [--applied=<version>] [--rolled-back=<version>]', '--applied=20260101000000'])]
+    #[TestWith(['baseline', ' --to=<version|none>', '--to=none'])]
     #[TestWith(['watch', ''])]
     #[TestWith(['cancel', '', '--connection=production'])]
     public function testAConnectionHasToBeInThePolicyFile(string $verb, string $usage, string ...$typed): void
@@ -1189,6 +1275,8 @@ final class ConsoleTest extends TestCase
         yield 'an option that takes none, twice' => ['--check is there twice.', 'status [--connection=<name>] [--check] [-v]', 'status', '--check', '--check'];
 
         yield 'an option twice' => ['--module is there twice.', 'make <name> [--module=<module>]', 'make', 'a', '--module=b', '--module=c'];
+
+        yield 'an option that has to be there, with no value' => ['--to needs a value, as in --to=<version|none>.', 'baseline [--connection=<name>] --to=<version|none> [-v]', 'baseline', '--to='];
 
         yield 'no name' => ['make needs a <name>.', 'make <name> [--module=<module>]', 'make'];
 

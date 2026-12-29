@@ -9,7 +9,9 @@ What ran on a database is in a table of that database: which migrations, by whic
 | MariaDB | `migrations_history`, in the application's database |
 | PostgreSQL | `history`, in the schema `migrations` of the application's database |
 
-There, a backup or a copy of the database takes its history along. The first command that writes makes the table. One that only reads makes nothing.
+There, a backup or a copy of the database takes its history along. A copy of the schema alone takes the table without its rows, and a history with no rows says nothing: [`baseline`](baseline.md#after-a-dump-is-loaded) then says what the copy has.
+
+The first command that writes makes the table. One that only reads makes nothing.
 
 `history()`, in the [policy file](policy.md#policy), changes the place:
 
@@ -34,15 +36,15 @@ A user with no right to read the history gets the error of the server, and not a
 
 ## What it holds
 
-One row for each attempt to apply a migration, or to undo it. What a person [says of a migration](resolve.md) is a row too, in which nothing ran. A row changes while its attempt runs, and never after it ended. The last row of a migration is its state.
+One row for each attempt to apply a migration, or to undo it. What a person says of a migration, with [`resolve`](resolve.md) or [`baseline`](baseline.md), is a row too, in which nothing ran. A row changes while its attempt runs, and never after it ended. The last row of a migration is its state.
 
 | Columns | What they say |
 | --- | --- |
 | `id` | the number of the attempt. A later one has a higher number |
 | `module`, `version`, `name` | which migration |
-| `direction` | `up` when it applies the migration, `down` when it undoes it |
+| `direction` | `up` when it applies the migration, `down` when it undoes it. Where a person said it, `up` is that the database has it, and `down` that it does not |
 | `state` | `running`, `done`, `failed`, when it left nothing, or `stopped`, when a part of it is there, or can be. One that is running with no run going on was cut short |
-| `batch` | the run it was part of. A row of [`resolve`](resolve.md) has the one of the attempt that it settles, or a new one when nothing was there of the migration |
+| `batch` | the run it was part of. A row of [`resolve`](resolve.md) has the one of the attempt that it settles, or a new one when nothing was there of the migration. The rows of a [`baseline`](baseline.md) have a new one together |
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
@@ -54,7 +56,7 @@ One row for each attempt to apply a migration, or to undo it. What a person [say
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |
 | `db_user`, `os_user`, `host` | the user of the database, the one of the system, and the machine |
 | `code_version` | the version of the project's code, when the policy has a [`codeVersion()`](policy.md#policy) |
-| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve`, for what [a person said](resolve.md), and `in a transaction`, for one that stopped in one: what ran of it was undone, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
+| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve` or `baseline`, for what [a person said](resolve.md) with one of the two, and `in a transaction`, for one that stopped in one: what ran of it was undone, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
 
 The message of an error is not there, since it can have the values of a row in it. The values that a migration writes are, so customers' data and passwords do not belong in one.
 
@@ -111,4 +113,4 @@ Each of these is a `HistoryException`, and nothing runs:
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()`, `name()` and `id()` write those codes. So are `doubt()` and `lacksTablesOf()`, of a `History`, which say why an empty one can be wrong and whether the database has no table where a migration makes one, and `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()`, `name()` and `id()` write those codes. So are `doubt()` and `lacksTablesOf()`, of a `History`, which say why nobody can tell what the database has when the history says nothing, and whether it has no table where a migration makes one, and `run()`, of a [`Database`](connection.md#database).
