@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Unit;
 
+use Closure;
+use LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -15,13 +17,16 @@ use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
+use Rak200\Migrations\Tests\Fixtures\Processes;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use RuntimeException;
 
 use function array_values;
 use function chdir;
+use function file_get_contents;
 use function getcwd;
+use function getmypid;
 use function glob;
 use function rtrim;
 use function str_replace;
@@ -44,7 +49,7 @@ final class ConsoleTest extends TestCase
             Checks every migration for every server, and warns of what is risky. It exits 1 for an error.
 
         bin/migrations migrate [--connection=<name>] [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>] [-v] [--config=<file>]
-            Applies the migrations that are pending. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.
+            Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.
 
         bin/migrations status [--connection=<name>] [--check] [-v] [--config=<file>]
             Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.
@@ -65,12 +70,21 @@ final class ConsoleTest extends TestCase
     /** The answers that a run needs to write its history. */
     private const string RUN = "'SELECT t.table_name' => [], 'SELECT GET_LOCK' => 1, 'INSERT INTO `app`.`migrations_history`' => 1, 'UPDATE `app`.`migrations_history`' => 1, ";
 
+    /** What a test starts beside `migrate`. It writes how it was started, and whether it was told that a run began. */
+    private const string BESIDE = '[, $folder] = $argv; file_put_contents("{$folder}/typing", implode("\n", [getcwd(), ...array_slice($argv, 2)])); rename("{$folder}/typing", "{$folder}/typed"); if (fgets(STDIN) !== false) { touch("{$folder}/told"); }';
+
     private TemporaryFolder $folder;
 
     private string $current;
 
     /** @var list<int> */
     private array $pauses = [];
+
+    /** @var null|Closure(): string what a person types, or null with no terminal */
+    private ?Closure $read = null;
+
+    /** @var list<string> what the console starts beside `migrate` */
+    private array $command = [];
 
     protected function setUp(): void
     {
@@ -270,6 +284,181 @@ final class ConsoleTest extends TestCase
         $this->assertSame([ExitCode::Done, "db-1/app, production\n\n{$warning}Nothing is pending.\n", ''], $this->type('migrate'));
         // What is no SQL does not go with it, as it can be saved to a file.
         $this->assertSame([ExitCode::Done, "-- db-1/app, production\n\n-- Nothing is pending.\n", $warning], $this->type('migrate', '--dry-run'));
+    }
+
+    public function testInProductionAPersonIsAskedFirst(): void
+    {
+        $this->folder->migration("yield new RawSql(['SELECT 1', 'SELECT 2']);", 'migrations/20260101000000_a.php');
+        $this->folder->migration("yield Insert::create()->into('a')->columns('b')->values(1);", 'migrations/20260102000000_b.php');
+        $this->connections(['default' => self::database([], more: self::RUN)]);
+        $question = <<<'TEXT'
+              20260101000000_a, outside a transaction. Statements: 2.
+              20260102000000_b, in a transaction. Statements: 1.
+
+            Pending: 2. With --dry-run, it prints their SQL and runs nothing.
+
+            Apply them to db-1/app, production? Type yes:
+            TEXT . " \n";
+
+        foreach (["yes\n", " YES\r\n"] as $answer) {
+            $this->read = static fn (): string => $answer;
+            [$code, $out, $err] = $this->type('migrate');
+
+            $this->assertSame([ExitCode::Done, $question], [$code, $err]);
+            $this->assertStringEndsWith("\n\nApplied: 2.\n", $out);
+        }
+
+        foreach (["y\n", "no\n", "\n", '', "yes, please\n"] as $answer) {
+            $this->read = static fn (): string => $answer;
+
+            $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", "{$question}Nobody said yes, so nothing ran.\n"], $this->type('migrate'));
+        }
+    }
+
+    public function testThePersonSeesTheWarningsWithTheQuestion(): void
+    {
+        $gone = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_a.php'));
+        $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php');
+        $this->connections(['default' => self::database([$gone], more: self::RUN)]);
+        $this->read = static fn (): string => 'yes';
+
+        [$code, $out, $err] = $this->type('migrate');
+
+        $this->assertSame(ExitCode::Done, $code);
+        $this->assertStringStartsWith("db-1/app, production\n\n20260102000000_b\n", $out);
+        $this->assertStringStartsWith("warning: These ran, and have no file here:\n\n  20260101000000_a\n", $err);
+    }
+
+    /** @param list<string> $typed */
+    #[DataProvider('unasked')]
+    public function testNobodyIsAskedWhenThereIsNoReasonTo(string $calls, bool $isPending, array $typed, string $last): void
+    {
+        $this->folder->mkdir('migrations');
+
+        if ($isPending) {
+            $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        }
+
+        $this->connections(['default' => self::database([], more: self::RUN)], $calls);
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+
+        [$code, $out, $err] = $this->type('migrate', ...$typed);
+
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertStringEndsWith("\n{$last}\n", $out);
+    }
+
+    /** @return iterable<string, array{string, bool, list<string>, string}> */
+    public static function unasked(): iterable
+    {
+        yield 'for development' => ["->development('ci', 'production')", true, [], 'Applied: 1.'];
+
+        yield 'with nothing pending' => ['', false, [], 'Nothing is pending.'];
+
+        yield 'where nothing runs' => ['', true, ['--dry-run'], '-- Pending: 1. Nothing ran.'];
+    }
+
+    public function testWhatChangedAfterTheQuestionIsShownAgain(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->connections(['default' => self::database([], more: self::RUN)]);
+        $this->read = function (): string {
+            $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php');
+
+            return 'yes';
+        };
+
+        [$code, $out, $err] = $this->type('migrate', '--lock-timeout=9s');
+
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n"], [$code, $out]);
+        $this->assertStringEndsWith("Type yes: \nWhat is pending is not what was shown any more, so nothing ran. Another run ended meanwhile, or a file changed.\n\nThis shows what is pending now, and asks again:\n\n  bin/migrations migrate --lock-timeout=9s\n", $err);
+    }
+
+    public function testMigrateStartsWatchBesideItBeforeItConnects(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->folder->mkdir('elsewhere');
+        // The process writes that it started. Without that in time, there is no connection.
+        $this->connections(
+            ['the test' => '(static function () { for ($i = 0; $i < 500 && !is_file(__DIR__ . "/typed"); ++$i) { usleep(10_000); } return is_file(__DIR__ . "/typed") ? ' . self::database([], more: self::RUN) . ' : throw new LogicException("It connected first."); })()'],
+            // As a file that starts an application can do. The process begins where this one was typed.
+            '->codeVersion(chdir("elsewhere") ? "abc" : null)'
+        );
+        $this->command = [PHP_BINARY, '-r', self::BESIDE, $this->folder->path];
+
+        [$code, $out, $err] = $this->type('migrate', '--connection=the test', '--lock-timeout=9s', '-v');
+
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertStringEndsWith("\n\nApplied: 1.\n", $out);
+        $this->assertSame("{$this->folder->path}\nwatch\n--beside=php://stdin\n--connection=the test\n--config=migrations.php", file_get_contents("{$this->folder->path}/typed"));
+        $this->assertFileExists("{$this->folder->path}/told");
+    }
+
+    /** @param list<string> $typed */
+    #[DataProvider('untold')]
+    public function testWithNoRunToFollowWatchDoesNotConnect(string $calls, bool $isPending, array $typed, ExitCode $code): void
+    {
+        $this->folder->mkdir('migrations');
+
+        if ($isPending) {
+            $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        }
+
+        $this->connections(['default' => self::database([], more: self::RUN)], $calls);
+        $this->read = static fn (): string => 'no';
+        // It would take 30 s to end by itself.
+        $this->command = [PHP_BINARY, '-r', self::BESIDE . ' sleep(30);', $this->folder->path];
+
+        $this->assertSame($code, $this->type('migrate', ...$typed)[0]);
+
+        $this->assertSame([], Processes::startedBy((int) getmypid()));
+        $this->assertFileDoesNotExist("{$this->folder->path}/told");
+    }
+
+    /** @return iterable<string, array{string, bool, list<string>, ExitCode}> */
+    public static function untold(): iterable
+    {
+        yield 'with nothing pending' => ['', false, [], ExitCode::Done];
+
+        yield 'when nobody says yes' => ['', true, [], ExitCode::Failed];
+
+        yield 'with no lock to find it by' => ["->development('production')->turnOff(Rule::OneRun)", true, [], ExitCode::Done];
+
+        yield 'with a connection that is not there' => ['', true, ['--connection=other'], ExitCode::Usage];
+    }
+
+    public function testWhereNothingRunsNoWatchStarts(): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $this->connections(['default' => self::database([], more: self::RUN)]);
+        // PHP throws when it has to start a program with no name.
+        $this->command = [''];
+
+        $this->assertSame([ExitCode::Done, ExitCode::Failed], [$this->type('migrate', '--dry-run')[0], $this->type('migrate')[0]]);
+    }
+
+    public function testBesideItsRunWatchSaysWhatAStatementDoes(): void
+    {
+        $run = "[['session' => 61, 'user' => 'deployer', 'host' => null, 'shown' => 1, 'sql' => 'ALTER TABLE a FORCE', 'statement' => '5', 'seconds' => '3.2', 'waits' => 1]]";
+        // This user may not ask who waits for whom.
+        $server = str_replace("['SELECT CONCAT'", '["SELECT\n" => FakePdo::error("42000", 1227), \'SELECT CONCAT\'', self::server($run));
+        $this->connections(['default' => 'throw new LogicException()', 'test' => $server]);
+        $this->folder->write('told', "\n");
+
+        $this->assertSame([ExitCode::Done, "  ALTER TABLE a FORCE\n    3 s: waiting for a lock.\n", ''], $this->type('watch', '--connection=test', '--beside=told'));
+        // Its pause is another, which ends with the input.
+        $this->assertSame([], $this->pauses);
+    }
+
+    public function testBesideItsRunAFailureOfWatchIsOneLine(): void
+    {
+        $this->connections(['default' => "throw new PDOException('SQLSTATE[HY000] [1040] Too many connections for deployer')"]);
+        $this->folder->write('told', "\n");
+        $this->folder->write('untold', '');
+
+        $this->assertSame([ExitCode::Done, "  Nothing says what a statement waits for, since watch failed: The connection 'default' failed: SQLSTATE[HY000] [1040].\n", ''], $this->type('watch', '--beside=told'));
+        // One that is not told that a run begins does not connect.
+        $this->assertSame([ExitCode::Done, '', ''], $this->type('watch', '--beside=untold'));
     }
 
     public function testMigrateCanSayWhatItWouldRun(): void
@@ -765,7 +954,8 @@ final class ConsoleTest extends TestCase
             static fn (string $text): never => throw new RuntimeException('The disk is full.'),
             static function (string $text) use (&$err): void {
                 $err .= $text;
-            }
+            },
+            null
         )->run(['bin/migrations', 'lint']);
 
         $this->assertSame(ExitCode::Failed, $code);
@@ -779,7 +969,7 @@ final class ConsoleTest extends TestCase
 
         new Console(static function (): void {}, static function (string $text) use (&$err): void {
             $err .= $text;
-        })->run([]);
+        }, null)->run([]);
 
         $this->assertStringStartsWith('migrations make <name>', $err);
     }
@@ -880,6 +1070,8 @@ final class ConsoleTest extends TestCase
             static function (string $text) use (&$err): void {
                 $err .= $text;
             },
+            $this->read,
+            $this->command,
             function (int $microseconds): void {
                 $this->pauses[] = $microseconds;
             }

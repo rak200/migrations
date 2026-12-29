@@ -79,6 +79,9 @@ final class Policy
      */
     private array $off = [];
 
+    /** @var list<string> the environments that are not production */
+    private array $development = [];
+
     private function __construct()
     {
         $this->lockTimeout = new LockTimeout('2s');
@@ -100,6 +103,8 @@ final class Policy
      */
     public static function load(string $path): self
     {
+        // Before the file is read, since it can go to another folder.
+        $folder = File::isFile($path) ? Path::dirname(File::realpath($path)) : '';
         $policy = PhpFile::load($path, self::class, InvalidPolicyException::class);
 
         if ($policy->targets === []) {
@@ -110,7 +115,7 @@ final class Policy
             throw new InvalidPolicyException("{$path} says no folder of migrations. folders() takes one or more, such as 'migrations'.");
         }
 
-        $policy->folders = new Folders(Path::dirname(File::realpath($path)), ...$policy->patterns);
+        $policy->folders = new Folders($folder, ...$policy->patterns);
 
         return $policy;
     }
@@ -266,6 +271,26 @@ final class Policy
         }
 
         return $this;
+    }
+
+    /**
+     * Says which environments are for development, such as `local` and `ci`. Any other is production, where
+     * `migrate` asks before anything runs. So one that is forgotten here costs a question, and no more.
+     */
+    public function development(string $environment, string ...$others): self
+    {
+        $this->development = [...$this->development, $environment, ...Arr::values($others)];
+
+        return $this;
+    }
+
+    /**
+     * Whether an environment is production, whatever its name is: each one is, but for those of
+     * {@see Policy::development()}.
+     */
+    public function isProduction(string $environment): bool
+    {
+        return !Arr::contains($this->development, $environment);
     }
 
     /**

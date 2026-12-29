@@ -1,6 +1,6 @@
 # One run at a time
 
-A run [applies migrations](migrate.md) to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. And from another terminal, `watch` shows what the run waits for, and `cancel` stops it.
+A run [applies migrations](migrate.md) to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. The run says what it waits for, and `cancel` stops it from another terminal.
 
 ## The lock
 
@@ -46,6 +46,21 @@ new Database($policy->connection(), $policy, new LockTimeout('10s'));
 ```
 
 ## What a run waits for
+
+PHP stands still while a statement runs. So `migrate` starts a `watch` beside it, a process of its own that writes to the same output:
+
+```
+20261218101500_add_plan_to_users
+  ALTER TABLE users ADD COLUMN plan_id INT REFERENCES plans (id)
+    1 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 4.
+  Applied in 1.6 s.
+```
+
+- It connects once the run has the lock, so a run takes one connection more. When it cannot connect, it says so in one line, and the run goes on.
+- It ends with the run, also when the runner is killed.
+- There is none where PHP cannot start a process, such as with `proc_open()` turned off, on Windows, or with [`Rule::OneRun`](policy.md#rule) off.
+
+From another terminal, `watch` shows the same of any run that is going on:
 
 ```
 $ vendor/bin/migrations watch
@@ -94,6 +109,9 @@ These classes are internal, and can change in any release:
 | --- | --- |
 | `RunLock` | takes the lock (`take()`), frees it (`release()`), finds the run that has it (`holder()`), and gives the `BusyException` that says whose it is (`busy()`) |
 | `Run` | what the server shows of that run: whose it is (`owner()`), its statement (`summary()`), and for how long it goes on (`time()`) |
-| `RunWatch` | what `watch` does (`follow()`) |
+| `RunWatch` | what `watch` does in a terminal (`follow()`), and beside a run (`beside()`) |
+| `WatchProcess` | starts the one beside a run (`start()`), tells it that the run begins (`begin()`), and ends it (`end()`). In that process, it waits for the first of the two (`wait()`) |
 | `RunCancel` | what `cancel` does (`stop()`) |
 | `Retries` | runs a statement (`statement()`) or work in a transaction (`transaction()`), again when it gave up (`gaveUp()`), and says whether a failure left nothing (`leftNothing()`) or left rows (`hasLeftRows()`) |
+
+So is `--beside=`, the option of `watch` that `migrate` starts it with.

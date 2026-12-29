@@ -61,7 +61,7 @@ The first two go away with one migration for each change, and one for the rows.
 vendor/bin/migrations migrate --connection=production
 ```
 
-It applies what is pending, and stops at the first migration that fails. [What it does](migrate.md) has a page of its own: what it looks at before anything runs, what a failure leaves, and what to do then.
+It applies what is pending, and stops at the first migration that fails. In [production](migrate.md#in-production), a person at a terminal is asked first. [What it does](migrate.md) has a page of its own: what it looks at before anything runs, what a failure leaves, and what to do then.
 
 With `--dry-run`, it prints the SQL of what is pending, and runs nothing. Unlike [`sql`](#sql), that is only what the database does not have yet, written for its very version.
 
@@ -117,17 +117,27 @@ What the verbs do is in classes, for a project that already has a console:
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
 | `Console` | runs the whole command, with `run()` |
 
-`Console` takes two functions to write with, one for what a verb gives and one for what went wrong. A third one, for a test, takes the place of `usleep()`. `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
+`run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
 
 ```php
 use Rak200\Migrations\Console;
 
 $console = new Console(
-    static function (string $text): void { fwrite(STDOUT, $text); },
-    static function (string $text): void { fwrite(STDERR, $text); },
+    out: static function (string $text): void { fwrite(STDOUT, $text); },
+    err: static function (string $text): void { fwrite(STDERR, $text); },
+    read: stream_isatty(STDIN) ? static fn (): string => (string) fgets(STDIN) : null,
+    command: [PHP_BINARY, 'bin/app'],
 );
 
 exit($console->run(['bin/app', 'lint'])->value);
 ```
 
-The first argument is the name of the program, which the messages repeat in the next command to type. An `InvalidCommandException` is what `Console` uses inside for something typed wrong, and never leaves it.
+| Argument of `Console` | What it is |
+| --- | --- |
+| `Closure $out` | writes what a verb gives |
+| `Closure $err` | writes what went wrong, and a question |
+| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then `migrate` [asks nobody](migrate.md#in-production) |
+| `array $command` | what starts this same console in another process, so that `migrate` has [a `watch` beside it](runs.md#what-a-run-waits-for). A verb and its options go after it. Without it there is none |
+| `?Closure $pause` | for a test, takes the place of `usleep()` |
+
+The first argument of `run()` is the name of the program, which the messages repeat in the next command to type. An `InvalidCommandException` is what `Console` uses inside for something typed wrong, and never leaves it.
