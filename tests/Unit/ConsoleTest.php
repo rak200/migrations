@@ -303,10 +303,10 @@ final class ConsoleTest extends TestCase
     public function testInProductionAPersonIsAskedFirst(): void
     {
         $this->folder->migration("yield new RawSql(['SELECT 1', 'SELECT 2']);", 'migrations/20260101000000_a.php');
-        $this->folder->migration("yield Insert::create()->into('a')->columns('b')->values(1);", 'migrations/20260102000000_b.php');
+        $this->folder->migration("yield Insert::create()->into('a')->columns('b')->values(1);", 'migrations/20260102000000_b.php', down: "yield new RawSql('DELETE FROM a');");
         $this->connections(['default' => self::database([], more: self::RUN)]);
         $question = <<<'TEXT'
-              20260101000000_a, outside a transaction. Statements: 2.
+              20260101000000_a, outside a transaction. Statements: 2. Nothing undoes it.
               20260102000000_b, in a transaction. Statements: 1.
 
             Pending: 2. With --dry-run, it prints their SQL and runs nothing.
@@ -479,13 +479,16 @@ final class ConsoleTest extends TestCase
     {
         $insert = "Rak200\\SqlBuilder\\Dml\\Insert::create()->into('a')->columns('b')->values('it\\'s')";
         $first = $this->folder->migration("yield new RawSql(['SELECT 1', 'SELECT 2']); yield {$insert};", 'migrations/20260101000000_a.php')->path;
-        $second = $this->folder->migration("yield {$insert};", 'migrations/20260102000000_b.php')->path;
+        $second = $this->folder->migration("yield {$insert};", 'migrations/20260102000000_b.php', down: "yield new RawSql('DELETE FROM a');")->path;
+        // A name can be anything, and must not end the comment that says why.
+        $third = $this->folder->migration('yield Table::alter("a")->modifyColumn(Column::create("b\nDROP", DataType::Int));', 'migrations/20260103000000_c.php')->path;
         $this->connections(['default' => self::database([], more: "'SELECT t.table_name' => [], 'SELECT GET_LOCK' => new PDOException('It took the lock.'), ")]);
 
         $this->assertSame([ExitCode::Done, <<<SQL
             -- db-1/app, production
 
             -- {$first}, outside a transaction
+            -- Nothing undoes it. It has no down(), and step 1 gives none: Raw SQL does not say what undoes it.
             SELECT 1;
             SELECT 2;
             INSERT INTO `a` (`b`) VALUES ('it''s');
@@ -493,7 +496,12 @@ final class ConsoleTest extends TestCase
             -- {$second}, in a transaction
             INSERT INTO `a` (`b`) VALUES ('it''s');
 
-            -- Pending: 2. Nothing ran.
+            -- {$third}, outside a transaction
+            -- Nothing undoes it. It has no down(), and step 1 gives none: modifyColumn() holds b\\u{A}DROP as it will be, not as it was, so it cannot be reversed; give it the Column it was, as from.
+            ALTER TABLE `a` MODIFY COLUMN `b
+            DROP` INT NULL;
+
+            -- Pending: 3. Nothing ran.
 
             SQL, ''], $this->type('migrate', '--dry-run'));
     }
@@ -879,6 +887,48 @@ final class ConsoleTest extends TestCase
         yield 'made by hand' => [null, true, $applied, "-- blog/20260101000000_a is not applied.\n\n{$sql}After this, no run applies it. {$here} all that its file gives now?", 'has'];
 
         yield 'not there any more' => ['done', true, $undone, "-- blog/20260101000000_a is applied.\n\n{$sql}After this, the next run applies all of it again, from the first statement. {$here} nothing of it?", 'does not have'];
+    }
+
+    /**
+     * @param null|string $then  the body of its `down()` when it was applied, or null for none
+     * @param null|string $now   the same, for its file now
+     * @param string      $shown what a person reads before the question
+     */
+    #[DataProvider('undoings')]
+    public function testInProductionAPersonSeesWhatUndidItAndWhatDoesNow(?string $then, ?string $now, string $shown): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $ran = self::row($this->folder->migration($body, 'migrations/20260101000000_a.php', down: $then));
+        $this->folder->migration($body, 'migrations/20260101000000_a.php', down: $now);
+        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([$ran], more: self::RUN))]);
+        $asked = "-- 20260101000000_a is applied, and its file gives something else to undo it now.\n\n{$shown}Record what its file gives now, in db-1/app, production? Type yes: \n";
+
+        $this->read = static fn (): string => "no\n";
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", "{$asked}Nobody said yes, so nothing was recorded.\n"], $this->type('resolve', '--applied=20260101000000'));
+        $this->assertSame([], self::added());
+
+        $this->read = static fn (): string => "yes\n";
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nRecorded: what undoes 20260101000000_a. None of its SQL ran.\n", $asked], $this->type('resolve', '--applied=20260101000000'));
+        $this->assertSame([[null, '20260101000000', 'a', 'up']], self::added());
+    }
+
+    /** @return iterable<string, array{null|string, null|string, string}> */
+    public static function undoings(): iterable
+    {
+        yield 'nothing did' => [null, "yield new RawSql(['SELECT 2', \"SELECT '\\x1B[2K'\"]);", "-- Recorded: nothing undoes it.\n\n-- By its file now: this undoes it, outside a transaction, and can erase data.\nSELECT 2;\nSELECT '\\u{1B}[2K';\n\n"];
+
+        yield 'nothing does now' => ["yield Table::alter('a')->dropIndex('b');", null, "-- Recorded: this undoes it, outside a transaction.\nALTER TABLE `a` DROP INDEX `b`;\n\n-- By its file now: nothing undoes it.\n\n"];
+
+        yield 'there is nothing to undo now' => ["yield Update::create()->table('a')->set('b', 1);", 'return [];', "-- Recorded: this undoes it, in a transaction, and can erase data.\nUPDATE `a` SET `b` = 1;\n\n-- By its file now: there is nothing to undo.\n\n"];
+    }
+
+    public function testInDevelopmentWhatUndoesItIsRecordedAtOnce(): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'));
+        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php', down: 'return [];');
+        $this->connections(['default' => self::database([$ran], more: self::RUN)], '->development("production")');
+
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nRecorded: what undoes 20260101000000_a. None of its SQL ran.\n", ''], $this->type('resolve', '--applied=20260101000000'));
     }
 
     public function testWithNoTerminalNobodySaysWhatProductionHas(): void
@@ -1394,7 +1444,8 @@ final class ConsoleTest extends TestCase
      */
     private static function row(MigrationFile $file, array $changes = []): array
     {
-        $recorded = RecordedMigration::fromPlan(new PlannedMigration($file, new Target(new MariaDbDialect('12.3.4'))));
+        $planned = new PlannedMigration($file, new Target(new MariaDbDialect('12.3.4')));
+        $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
 
         return $changes + [
             'id' => 1,
@@ -1409,7 +1460,7 @@ final class ConsoleTest extends TestCase
             'dialect' => 'mariadb',
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
-            'down_sql' => null,
+            'down_sql' => $recorded->downSql,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,

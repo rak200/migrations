@@ -48,7 +48,7 @@ One row for each attempt to apply a migration, or to undo it. What a person says
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
-| `down_sql` | what undoes it, in the same form, or `NULL`, as it is in every row for now. In a row that undoes it, both are as they were when it was applied |
+| `down_sql` | [what undoes it](reversal.md#reversal), as JSON too, or `NULL` when nothing does. In a row that undoes it, both are as they were when it was applied |
 | `touched` | `NULL`, for a later release |
 | `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
 | `statements_total`, `statements_done` | how many statements it has, and how many of them ran |
@@ -79,7 +79,7 @@ foreach ($history->attempts() as $attempt) {
 | `attempts()` | gives the last attempt of each migration, in the order they were applied in. With no table there is none |
 | `create()` | makes the table, unless it is there. On MariaDB that commits a transaction that is open |
 | `nextBatch()` | gives the number for a new run, one more than that of the last |
-| `start($migration, $direction, $batch, $recorded, $downSql, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What it runs is a [`RecordedMigration`](changes.md#recordedmigration). It adds the rules that are off to the flags |
+| `start($migration, $direction, $batch, $recorded, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What applies it, and what undoes it, is a [`RecordedMigration`](changes.md#recordedmigration). It adds the rules that are off to the flags |
 | `advance($attempt, $done)` | says how many of its statements ran, each time that one more did |
 | `finish($attempt, $done, $milliseconds, $error, $stopped)` | ends it: done, or failed when there is an error, of which it keeps the code alone. `$stopped` says that a part of what failed is there, or can be |
 
@@ -92,8 +92,7 @@ In a transaction, a row goes when what ran is undone. `advance()` and `finish()`
 | `$id`, `$module`, `$version`, `$name`, `$batch` | as in the table |
 | `$direction` | `Direction::Up` or `Direction::Down` |
 | `$state` | `State::Running`, `State::Done`, `State::Failed` or `State::Stopped` |
-| `$recorded` | the [`RecordedMigration`](changes.md#recordedmigration): what applies it, and on which server |
-| `$downSql` | what undoes it, or null |
+| `$recorded` | the [`RecordedMigration`](changes.md#recordedmigration): what applies it, what undoes it, and on which server |
 | `$total`, `$done` | how many statements it has, and how many of them ran |
 | `$errorCode` | the code of the error, or null |
 | `$startedAt`, `$finishedAt` | when, in UTC. The second is null while it runs |

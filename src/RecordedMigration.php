@@ -10,7 +10,8 @@ use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
 
 /**
- * What is recorded of a migration when it runs: its SQL, and what tells later whether it changed.
+ * What is recorded of a migration when it runs: its SQL, what undoes it, and what tells later whether it
+ * changed.
  *
  * @author rak200 <rak.ricardo@windowslive.com>
  */
@@ -25,11 +26,18 @@ final readonly class RecordedMigration
         /** The SHA-256 of its file. Line endings do not count. */
         public string $fileChecksum,
         /** Its steps, as JSON. */
-        public string $sql
+        public string $sql,
+        /** What undoes it, as JSON, or null when nothing does. */
+        public ?string $downSql = null
     ) {}
 
-    /** What there is to record of a migration that is going to run. */
-    public static function fromPlan(PlannedMigration $migration): self
+    /**
+     * What there is to record of a migration.
+     *
+     * @param null|Reversal $reversal what undoes it, as {@see PlannedMigration::reversal()} gives it. Without
+     *                                it, nothing does
+     */
+    public static function fromPlan(PlannedMigration $migration, ?Reversal $reversal = null): self
     {
         $steps = Arr::map($migration->steps, static fn (PlannedStep $step): array => $step->statements);
 
@@ -37,7 +45,8 @@ final readonly class RecordedMigration
             $migration->target,
             RecordedSql::checksum($steps),
             $migration->fileChecksum,
-            RecordedSql::encode($steps)
+            RecordedSql::encode($steps),
+            $reversal === null ? null : RecordedSql::encodeReversal($reversal)
         );
     }
 
@@ -54,8 +63,19 @@ final readonly class RecordedMigration
     }
 
     /**
+     * What undoes it, or null when nothing does.
+     *
+     * @throws InvalidRecordException as in {@see self::statements()}
+     */
+    public function reversal(): ?Reversal
+    {
+        return $this->downSql === null ? null : RecordedSql::decodeReversal($this->downSql, $this->target);
+    }
+
+    /**
      * Renders the file again, for the same server, and gives what changed since it ran, or null when
-     * the SQL is the same. An edit that gives the same SQL is no difference.
+     * the SQL is the same. An edit that gives the same SQL is no difference, and neither is another way
+     * to undo it.
      *
      * @throws InvalidRecordException when what was recorded cannot be read
      */

@@ -7,9 +7,14 @@ namespace Rak200\Migrations;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\SqlBuilder\Common\PreparableStatement;
 use Rak200\SqlBuilder\Common\Statement;
+use Rak200\SqlBuilder\Ddl\Grant;
+use Rak200\SqlBuilder\Ddl\IrreversibleException;
+use Rak200\SqlBuilder\Ddl\Reversible;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
+use Rak200\Utils\Iter;
 use Rak200\Utils\Regex;
+use Throwable;
 
 use function get_debug_type;
 
@@ -70,6 +75,39 @@ final readonly class PlannedStep
                 );
             }
         }
+    }
+
+    /**
+     * The step that undoes this one, as its builder gives it.
+     *
+     * @internal
+     *
+     * @throws IrreversibleException when the builder does not hold what that takes, or it could undo more
+     *                               than this one did
+     * @throws Throwable             what the builder throws for what the server cannot do
+     */
+    public function reverse(Target $target): self
+    {
+        if ($this->statements === []) {
+            return $this;
+        }
+
+        if (!$this->source instanceof Reversible) {
+            throw new IrreversibleException(($this->source instanceof RawSql ? 'Raw SQL' : 'A builder that reads or writes rows') . ' does not say what undoes it.');
+        }
+
+        if ($this->source instanceof Grant) {
+            throw new IrreversibleException('GRANT does not hold which of its privileges the users had already, and a REVOKE would take those too.');
+        }
+
+        $reverse = new self($this->source->reverse(), $target);
+
+        // The builder gives this for what was made with IF NOT EXISTS.
+        if (Iter::any($reverse->statements, static fn (PreparedStatement $statement): bool => Regex::matches('~\bIF EXISTS\b~', DropGuard::outline($statement->sql, $target->engine)))) {
+            throw new IrreversibleException('With IF NOT EXISTS, what is there can be older than the migration, and it would be dropped too.');
+        }
+
+        return $reverse;
     }
 
     /** @return list<PreparedStatement> */

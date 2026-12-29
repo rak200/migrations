@@ -70,6 +70,6 @@ final class AttemptTest extends TestCase
     {
         $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
 
-        return new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, null, 2, 2, null, new DateTimeImmutable(), null);
+        return new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, 2, 2, null, new DateTimeImmutable(), null);
     }
 }

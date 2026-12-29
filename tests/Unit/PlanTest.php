@@ -88,6 +88,33 @@ final class PlanTest extends TestCase
         $this->assertFalse(new Plan($target, [$file], [], ['logs'])->migrations[0]->inTransaction);
     }
 
+    public function testWhatIsWrongInADownStopsItToo(): void
+    {
+        $bad = $this->folder->migration("yield new RawSql('SELECT 1');", down: 'yield 1;');
+
+        $this->expectExceptionObject(new InvalidMigrationException("{$bad->path}, step 1 of down(): A step is a builder of a statement, or a RawSql, and this is int."));
+
+        new Plan(new Target(new MariaDbDialect('12.3')), [$bad]);
+    }
+
+    /** What undoes a table made drops it, and the rule is about what a run does. */
+    public function testWhatUndoesAMigrationCanDrop(): void
+    {
+        $file = $this->folder->migration("yield Table::create('a')->column(Column::create('id', DataType::Int));");
+
+        $this->assertSame('DROP TABLE `a`', new Plan(new Target(new MariaDbDialect('12.3')), [$file])->migrations[0]->reversal()->statements()[0]->sql);
+    }
+
+    public function testItKnowsWhetherTheServerIsStrict(): void
+    {
+        $column = "Column::create('b', DataType::Int)";
+        $file = $this->folder->migration("yield Table::alter('a')->modifyColumn({$column}, {$column}->nullable(false));");
+        $target = new Target(new MariaDbDialect('12.3'));
+
+        $this->assertFalse(new Plan($target, [$file], [Rule::NoDrop])->migrations[0]->reversal()->erases);
+        $this->assertTrue(new Plan($target, [$file], [Rule::StrictMode])->migrations[0]->reversal()->erases);
+    }
+
     public function testWithNothingPendingItIsEmpty(): void
     {
         $this->assertSame([], new Plan(new Target(new PostgresDialect('18')), [])->migrations);

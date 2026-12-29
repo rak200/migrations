@@ -55,7 +55,8 @@ final readonly class Resolver
     }
 
     /**
-     * What it would record of a migration, or null when the history says that already.
+     * What it would record of a migration, or null when the history says that already. Of one that is applied,
+     * that can be what undoes it, when its file gives something else for that now.
      *
      * Nothing is written.
      *
@@ -181,7 +182,15 @@ final readonly class Resolver
         }
 
         if ($attempt?->isApplied() === true) {
-            return null;
+            // What undoes it can be new in the file, such as a down() written since. After baseline, the tables
+            // are older than the migration, and nothing may drop them.
+            if ($migration instanceof Attempt || Arr::contains($attempt->flags, Attempt::BASELINED) || $attempt->recorded->compare($migration) !== null) {
+                return null;
+            }
+
+            $recorded = $this->recorded($migration);
+
+            return $recorded->downSql === $attempt->recorded->downSql ? null : new Resolution($migration, $attempt, true, $recorded);
         }
 
         $recorded = $this->recorded($migration);
@@ -218,7 +227,13 @@ final readonly class Resolver
                 : Printable::name($known) . ' stopped halfway, so resolve has to settle it first.');
         }
 
-        $resolutions = Arr::map($new, fn (MigrationFile $file): Resolution => new Resolution($file, $attempts[self::key($file)] ?? null, $to !== null, $this->recorded($file)));
+        $resolutions = Arr::map($new, fn (MigrationFile $file): Resolution => new Resolution(
+            $file,
+            $attempts[self::key($file)] ?? null,
+            $to !== null,
+            // With nothing to undo it, since that would drop what is older than the migration.
+            RecordedMigration::fromPlan(new PlannedMigration($file, $this->database->target))
+        ));
 
         if ($to !== null && $this->history->lacksTablesOf(...Arr::map($resolutions, static fn (Resolution $resolution): RecordedMigration => $resolution->recorded))) {
             throw new RefusedException("The migrations up to {$to} make a table, and the database {$this->database->name} has none. So it does not have all of them.");
@@ -230,9 +245,14 @@ final readonly class Resolver
     /** What its file gives now, or the next run would find another SQL than what ran, and stop. */
     private function recorded(Attempt|MigrationFile $migration): RecordedMigration
     {
-        return $migration instanceof Attempt
-            ? $migration->recorded
-            : RecordedMigration::fromPlan(new PlannedMigration($migration, $this->database->target));
+        if ($migration instanceof Attempt) {
+            return $migration->recorded;
+        }
+
+        $isStrict = !Arr::contains($this->policy->off($this->database->environment), Rule::StrictMode);
+        $planned = new PlannedMigration($migration, $this->database->target, isStrict: $isStrict);
+
+        return RecordedMigration::fromPlan($planned, $planned->reversal());
     }
 
     /** Adds the attempts. In a transaction, nobody sees one before all of them ended. */
@@ -250,8 +270,6 @@ final readonly class Resolver
                 // The run that it was part of, so that it stays in its place among the others.
                 $attempt !== null && self::isThere($attempt) ? $attempt->batch : $next,
                 $resolution->recorded,
-                // What undoes it goes with the SQL that it was recorded with.
-                $resolution->recorded === $attempt?->recorded ? $attempt->downSql : null,
                 [$flag]
             );
 
@@ -269,6 +287,7 @@ final readonly class Resolver
         return $shown instanceof Baseline ? Arr::map($shown->resolutions, self::outline(...)) : [
             Printable::name($shown->migration),
             $shown->recorded->checksum,
+            $shown->recorded->downSql,
             $shown->attempt?->id,
             $shown->attempt?->state,
             $shown->attempt?->done,

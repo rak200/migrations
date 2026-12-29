@@ -11,14 +11,17 @@ What there is to record of a migration of a [plan](plan.md):
 ```php
 use Rak200\Migrations\RecordedMigration;
 
-$recorded = RecordedMigration::fromPlan($plan->migrations[0]);
+$migration = $plan->migrations[0];
+$recorded = RecordedMigration::fromPlan($migration, $migration->reversal());
 
 $recorded->target;       // the Target it was rendered for
 $recorded->checksum;     // the SHA-256 of its statements and of the values they bind
 $recorded->fileChecksum; // the SHA-256 of its file
 $recorded->sql;          // the statements and the values themselves, as JSON
+$recorded->downSql;      // what undoes it, as JSON too, or null when nothing does
 
-$recorded->statements(); // the same, as a PreparedStatement each
+$recorded->statements(); // the statements, as a PreparedStatement each
+$recorded->reversal();   // what undoes it, as a Reversal, or null
 ```
 
 `compare()` renders the file as it is now, for the server and the version recorded. It gives a `Difference`, or null when the SQL is the same:
@@ -34,6 +37,7 @@ if ($difference !== null) {
 - An edit that gives the same SQL is no difference: a comment, or other builders that write the same.
 - A value counts with its type: `1`, `1.0` and `'1'` are three values.
 - Line endings do not count, since they come from how a file was checked out.
+- [What undoes it](reversal.md) does not count either. When only that is new, [`resolve --applied=`](resolve.md#other-uses) records it.
 
 ## `Difference`
 
@@ -69,4 +73,6 @@ ALTER TABLE `users` ADD COLUMN `plan_id` BIGINT NULL;
 - A float has the digits that read back as the same one, whatever `php.ini` says. Text that is not UTF-8 is `{"base64":"…"}`.
 - `format` is the version of this form. A form that the release at hand does not read is refused with an `InvalidRecordException`.
 
-The class that writes and reads it is `RecordedSql`: `encode()`, `decode()`, `identify()`, which tells a statement from another, and `checksum()`. It is internal, and can change in any release.
+What undoes the migration is in `$downSql`, [with two things more](reversal.md#reversal).
+
+The class that writes and reads both is `RecordedSql`: `encode()` and `decode()`, `encodeReversal()` and `decodeReversal()`, `identify()`, which tells a statement from another, and `checksum()`. It is internal, and can change in any release.

@@ -163,26 +163,27 @@ final readonly class Runner
     }
 
     /**
-     * What tells a plan from another: its migrations, their SQL, and whether each runs in a transaction.
+     * What tells a plan from another: its migrations, their SQL, what undoes them, and whether each runs in a
+     * transaction.
      *
-     * @return list<array{string, string, bool}>
+     * @return list<array{string, string, null|string, bool}>
      */
     private static function outline(Plan $plan): array
     {
-        return Arr::map($plan->migrations, static fn (PlannedMigration $migration): array => [
-            $migration->file->path,
-            RecordedMigration::fromPlan($migration)->checksum,
-            $migration->inTransaction,
-        ]);
+        return Arr::map($plan->migrations, static function (PlannedMigration $migration): array {
+            $recorded = RecordedMigration::fromPlan($migration, $migration->reversal());
+
+            return [$migration->file->path, $recorded->checksum, $recorded->downSql, $migration->inTransaction];
+        });
     }
 
     private function apply(PlannedMigration $migration, int $batch): void
     {
         $began = hrtime(true);
         $time = static fn (): int => (int) ((hrtime(true) - $began) / 1e6);
-        $recorded = RecordedMigration::fromPlan($migration);
+        $recorded = RecordedMigration::fromPlan($migration, $migration->reversal());
         $flags = Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}");
-        $start = fn (string ...$more): int => $this->history->start($migration->file, Direction::Up, $batch, $recorded, flags: [...$flags, ...Arr::values($more)]);
+        $start = fn (string ...$more): int => $this->history->start($migration->file, Direction::Up, $batch, $recorded, [...$flags, ...Arr::values($more)]);
 
         ($this->say)(Printable::name($migration->file) . "\n");
 

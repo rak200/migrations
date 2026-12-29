@@ -7,6 +7,7 @@ namespace Rak200\Migrations\Tests\Fixtures;
 use FilesystemIterator;
 use Rak200\Migrations\Migration;
 use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\ReversibleMigration;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -59,14 +60,24 @@ final readonly class TemporaryFolder
      * Writes a migration whose `up()` has the body given, with what it may need imported.
      *
      * @param class-string<Migration> $interface what it implements
+     * @param null|string             $down      the body of its `down()`, or null when it has none
      */
-    public function migration(string $body, string $file = '20261216143000_a.php', string $interface = Migration::class): MigrationFile
+    public function migration(string $body, string $file = '20261216143000_a.php', string $interface = Migration::class, ?string $down = null): MigrationFile
     {
+        if ($down !== null) {
+            $interface .= ', ' . ReversibleMigration::class;
+            $down = "\n\n    public function down(Dialect \$dialect): iterable\n    {\n        {$down}\n    }";
+        }
+
         return new MigrationFile($this->write($file, <<<PHP
             <?php
 
             use Rak200\\Migrations\\RawSql;
             use Rak200\\SqlBuilder\\Common\\Expr;
+            use Rak200\\SqlBuilder\\Ddl;
+            use Rak200\\SqlBuilder\\Ddl\\Column;
+            use Rak200\\SqlBuilder\\Ddl\\Enum\\DataType;
+            use Rak200\\SqlBuilder\\Ddl\\Index;
             use Rak200\\SqlBuilder\\Ddl\\Table;
             use Rak200\\SqlBuilder\\Dialect\\Dialect;
             use Rak200\\SqlBuilder\\Dml\\Insert;
@@ -77,7 +88,7 @@ final readonly class TemporaryFolder
                 public function up(Dialect \$dialect): iterable
                 {
                     {$body}
-                }
+                }{$down}
             };
             PHP));
     }

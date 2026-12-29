@@ -165,13 +165,12 @@ final readonly class History
      *
      * @param Attempt|MigrationFile $migration the migration, or an earlier attempt when its file is gone
      * @param int                   $batch     the run it is part of
-     * @param RecordedMigration     $recorded  what applies the migration. To undo one, what was recorded when
-     *                                         it was applied
-     * @param null|string           $downSql   what undoes it, as JSON, or null when nothing does
+     * @param RecordedMigration     $recorded  what applies the migration, and what undoes it. To undo one, what
+     *                                         was recorded when it was applied
      * @param list<string>          $flags     what else the run was given that changes what it may do. The
      *                                         rules that are off are there without it
      */
-    public function start(Attempt|MigrationFile $migration, Direction $direction, int $batch, RecordedMigration $recorded, ?string $downSql = null, array $flags = []): int
+    public function start(Attempt|MigrationFile $migration, Direction $direction, int $batch, RecordedMigration $recorded, array $flags = []): int
     {
         $row = [
             'module' => $migration->module,
@@ -185,7 +184,7 @@ final readonly class History
             'dialect' => $recorded->target->engine->value,
             'dialect_version' => $recorded->target->dialect->version,
             'sql' => $recorded->sql,
-            'down_sql' => $downSql,
+            'down_sql' => $recorded->downSql,
             'runner_version' => InstalledVersions::getPrettyVersion('rak200/migrations'),
             'sql_builder_version' => InstalledVersions::getPrettyVersion('rak200/sql-builder'),
             'statements_total' => Arr::count($recorded->statements()),
@@ -312,8 +311,7 @@ final readonly class History
                 Direction::from($row['direction']),
                 State::from($row['state']),
                 $row['batch'],
-                new RecordedMigration($this->target($row['dialect'], $row['dialect_version']), $row['checksum'], $row['file_checksum'], $row['sql']),
-                $row['down_sql'],
+                new RecordedMigration($this->target($row['dialect'], $row['dialect_version']), $row['checksum'], $row['file_checksum'], $row['sql'], $row['down_sql']),
                 $row['statements_total'],
                 $row['statements_done'],
                 $row['error_code'],

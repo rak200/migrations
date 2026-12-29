@@ -23,6 +23,8 @@ return new class implements Migration {
 - It has to give the same steps every time it is called, for years: it is rendered again after it ran, to [notice a change](changes.md). So it uses no date of today, no random value, and no class of the application, which can change.
 - It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
 
+[What undoes it](reversal.md) is recorded when it runs, and for most migrations the builders give that. One that says it itself implements [`ReversibleMigration`](reversal.md#reversiblemigration) in the place of `Migration`.
+
 It runs in a transaction where the server can undo it. One for a statement that PostgreSQL refuses in a transaction, such as `VACUUM`, implements [`NonTransactionalMigration`](migrate.md#nontransactionalmigration) in the place of `Migration`.
 
 The file is named `<version>_<name>.php`, with the name in lower case, such as `20261216143000_add_plan_to_users.php`. [`make`](command.md#make) writes one. It is included again each time the migration is needed, so it holds no class with a name of its own.

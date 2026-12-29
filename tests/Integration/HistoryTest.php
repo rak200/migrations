@@ -21,6 +21,7 @@ use Rak200\Migrations\Plan;
 use Rak200\Migrations\Policy;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\RecordedSql;
+use Rak200\Migrations\Reversal;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\State;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
@@ -98,15 +99,18 @@ final class HistoryTest extends DatabaseTestCase
         [$history, $database] = $this->history($engine);
         // Longer than the 64 KB of a TEXT on MariaDB, with text of every kind and a value of every type.
         $long = str_repeat("é'\\\"\n💾 \x00 ? ", 20_000);
-        $recorded = self::recorded($database, [new PreparedStatement('INSERT INTO t VALUES (?, ?, ?, ?, ?)', [$long, 1.1, null, true, "\xFF"], offsets: [22, 25, 28, 31, 34])]);
+        $statement = new PreparedStatement('INSERT INTO t VALUES (?, ?, ?, ?, ?)', [$long, 1.1, null, true, "\xFF"], offsets: [22, 25, 28, 31, 34]);
+        $applied = self::recorded($database, [$statement]);
+        $recorded = new RecordedMigration($applied->target, $applied->checksum, $applied->fileChecksum, $applied->sql, RecordedSql::encodeReversal(new Reversal([[$statement]], true)));
 
         $history->create();
-        $id = $history->start(new MigrationFile('20261226120000_add_plans.php'), Direction::Up, 1, $recorded, $recorded->sql, ['NoDrop']);
+        $id = $history->start(new MigrationFile('20261226120000_add_plans.php'), Direction::Up, 1, $recorded, ['NoDrop']);
         $running = $history->attempts()[0];
 
         $this->assertSame([$id, null, '20261226120000', 'add_plans', Direction::Up, State::Running, 1, 1, 0, null, null], self::of($running));
-        $this->assertEquals([$recorded, $recorded->sql], [$running->recorded, $running->downSql]);
+        $this->assertEquals($recorded, $running->recorded);
         $this->assertSame([$long, 1.1, null, true, "\xFF"], $running->recorded->statements()[0]->parameters);
+        $this->assertSame([$long, 1.1, null, true, "\xFF"], $running->recorded->reversal()?->statements()[0]->parameters);
         $this->assertLessThan(60, abs(time() - $running->startedAt->getTimestamp()), 'It is in UTC.');
 
         $history->advance($id, 1);

@@ -122,10 +122,11 @@ abstract class CommandTestCase extends DatabaseTestCase
      *
      * @param string                  $name      as in {@see self::file()}
      * @param class-string<Migration> $interface what it implements
+     * @param null|string             $down      the body of its `down()`, or null when it has none
      */
-    final protected function build(string $name, string $body, string $interface = Migration::class): MigrationFile
+    final protected function build(string $name, string $body, string $interface = Migration::class, ?string $down = null): MigrationFile
     {
-        return $this->folder->migration($body, "migrations/202601010000{$name}.php", $interface);
+        return $this->folder->migration($body, "migrations/202601010000{$name}.php", $interface, $down);
     }
 
     /**

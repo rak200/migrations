@@ -23,8 +23,10 @@ a database that is older than its migrations. Nothing undoes one yet. What each 
 bin/migrations     # what a process needs around Console: the autoloader, the arguments, the outputs, the exit code
 src/               # Migration, Version, and Folders, which finds each MigrationFile;
 │                  # Plan, which renders them for a Target, with RawSql beside the builders, and
-│                  # refuses what drops, renames or truncates (DropGuard); RecordedMigration, what is
-│                  # recorded of one that runs, and its Difference from what the file gives later;
+│                  # refuses what drops, renames or truncates (DropGuard); Reversal, what undoes one, from its
+│                  # builders or from a ReversibleMigration, and whether that erases data (DataLoss);
+│                  # RecordedMigration, what is recorded of one that runs, and its Difference from what the
+│                  # file gives later;
 │                  # Policy, which a project writes in its migrations.php, with each Rule; Connection, what
 │                  # it knows of a database, and Database, which checks that it is the right one and sets it;
 │                  # History, the table of what ran there (HistoryTable), with a row for each Attempt;
@@ -43,6 +45,7 @@ src/               # Migration, Version, and Folders, which finds each Migration
 tests/
 ├── Unit/          # one class per unit, each naming what it covers
 ├── Integration/   # what a plan holds and what it refuses, what a connection is set for, what a history keeps,
+│                  # what the recorded SQL undoes, and what a server erases or refuses to,
 │                  # what `status` says of a database, what `migrate` leaves when it fails, is killed or loses
 │                  # its connection, when it asks, what it does after `resolve` and `baseline`, how a run is
 │                  # kept alone, waits and is stopped, and the `watch` beside it, on MariaDB and PostgreSQL

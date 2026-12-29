@@ -18,6 +18,7 @@ foreach ($plan->migrations as $migration) {
     $migration->file;          // the MigrationFile
     $migration->inTransaction; // whether a failure undoes all of it
     $migration->statements();  // the statements of all its steps
+    $migration->reversal();    // what undoes it, as a Reversal
 
     foreach ($migration->steps as $step) {
         $step->source; // the builder or the RawSql, as the migration gave it
@@ -32,6 +33,8 @@ foreach ($plan->migrations as $migration) {
 ```
 
 `$folders` is a [`Folders`](migrations.md#folders). A third argument, `$off`, takes the rules that the [policy file](policy.md#rule) turns off. A fourth, `$transactionless`, takes the names of the [tables with no transactions](migrate.md#tables-with-no-transactions) on the server, which decide on MariaDB what [runs in a transaction](migrate.md#in-a-transaction-or-not).
+
+[What undoes a migration](reversal.md) is a part of the plan, since it is recorded when the migration runs.
 
 A run makes its own plan, of what is pending. [`Runner::plan()`](migrate.md#runner) gives it.
 
@@ -52,6 +55,8 @@ An `InvalidMigrationException` names the file and the step, counted from 1, and 
 | `LOCK TABLES` on MariaDB, after which the session can use no other table, the history included | leave it out |
 | anything that is not a step, such as a string | use a builder or a `RawSql` |
 
+The same goes for the steps of a [`down()`](reversal.md#reversiblemigration). The message then says `step 1 of down()`.
+
 It refuses to drop, rename or truncate too, as the next section says. It looks for no other mistake in raw SQL: the server finds those when it runs.
 
 ## Nothing is dropped
@@ -71,6 +76,8 @@ A dropped column does not come back, and a renamed one breaks the code still run
 | `TRUNCATE`, of a table or a partition | a `DELETE`, if the rows have to go |
 | `CREATE OR REPLACE` of a table or a database, which drops the one that is there | `CREATE` |
 | `CASCADE` when dropping a type, a domain, a collation or an extension on PostgreSQL, which drops the columns that use it | the same without `CASCADE` |
+
+This is about `up()`. A [`down()`](reversal.md#reversiblemigration) can drop what `up()` made.
 
 Dropping an index, a constraint, a trigger, a view, a routine, a default or a `NOT NULL` passes. A temporary table can go by `DROP TEMPORARY TABLE` on MariaDB, and by `ON COMMIT DROP` on PostgreSQL.
 
@@ -95,4 +102,4 @@ A [`Database`](connection.md#database) has the one of its server.
 
 sql-builder refuses a version before MariaDB 12.3 or PostgreSQL 18 as the dialect is made.
 
-Two classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), and `DropGuard`, which reads a statement with no comments and no quoted text (`outline()`), finds what it drops (`refusal()`) and refuses the migration (`check()`).
+Three classes are internal, and can change in any release: `PdoText`, which finds the placeholders in a statement and writes a builder's `?` for PDO (`fromBuilder()`), `DropGuard`, which reads a statement with no comments and no quoted text (`outline()`), finds what it drops (`refusal()`) and refuses the migration (`check()`), and `DataLoss`, which says whether a step can erase data (`isPossible()`). So is `reverse()` of a `PlannedStep`, which gives the step that undoes it.
