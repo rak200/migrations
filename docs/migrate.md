@@ -76,7 +76,7 @@ What a failure leaves depends on whether the server can undo the migration:
 | A statement fails | all of it is undone, and the migration is pending again | the first: the same, unless it [can have left something](#what-can-leave-something). A later one: the ones before it stay, and it is `stopped` |
 | Nobody knows how it ended: the runner was killed, the connection was lost, or the history could not be written | the server undoes all of it. Only when the connection is lost as it ends can all of it be there, with its row | its row stays at `running`, and the next statement can have run too. It is `stopped` |
 
-What is `stopped` keeps every later run from starting, until someone settles it. No verb does that yet. A statement that can have run is never run again by itself.
+What is `stopped` keeps every later run from starting, until someone [settles it](resolve.md). A statement that can have run is never run again by itself.
 
 On MariaDB, a change to a table commits by itself. So write one change in each migration: then a failure leaves nothing.
 

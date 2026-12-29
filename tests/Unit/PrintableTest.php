@@ -69,5 +69,12 @@ final class PrintableTest extends TestCase
         $attempt = new Attempt(1, "blog\n", new Version('20260101000000'), "a\x1B[2K", Direction::Up, State::Done, 1, $recorded, null, 1, 1, null, new DateTimeImmutable(), null);
 
         $this->assertSame('blog\u{A}/20260101000000_a\u{1B}[2K', Printable::name($attempt));
+        $this->assertSame('blog\u{A}/20260101000000', Printable::id($attempt));
+    }
+
+    public function testWithoutItsNameItIsWhatACommandTakes(): void
+    {
+        $this->assertSame('20260101000000', Printable::id(new MigrationFile('/app/migrations/20260101000000_add_plans.php')));
+        $this->assertSame('blog/20260101000000', Printable::id(new MigrationFile('/app/blog/20260101000000_add_plans.php', 'blog')));
     }
 }

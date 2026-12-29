@@ -9,7 +9,7 @@ namespace Rak200\Migrations;
  * on PostgreSQL.
  *
  * When a statement of it fails, the ones before it stay, and no migration runs until someone settles
- * it. So it is best with one statement alone.
+ * it with `resolve`. So it is best with one statement alone.
  *
  * @author rak200 <rak.ricardo@windowslive.com>
  */

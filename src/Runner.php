@@ -31,7 +31,7 @@ use function hrtime;
  */
 final readonly class Runner
 {
-    private const string BLOCKED = ' Until someone settles it, no migration runs.';
+    private const string BLOCKED = ' Until someone settles it with resolve, no migration runs.';
 
     private History $history;
 
@@ -181,11 +181,8 @@ final readonly class Runner
         $began = hrtime(true);
         $time = static fn (): int => (int) ((hrtime(true) - $began) / 1e6);
         $recorded = RecordedMigration::fromPlan($migration);
-        $flags = [
-            ...Arr::map($this->policy->off($this->database->environment), static fn (Rule $rule): string => "{$rule->name} off"),
-            ...Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}"),
-        ];
-        $start = fn (): int => $this->history->start($migration->file, Direction::Up, $batch, $recorded, flags: $flags);
+        $flags = Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}");
+        $start = fn (string ...$more): int => $this->history->start($migration->file, Direction::Up, $batch, $recorded, flags: [...$flags, ...Arr::values($more)]);
 
         ($this->say)(Printable::name($migration->file) . "\n");
 
@@ -204,8 +201,8 @@ final readonly class Runner
     /**
      * Applies a migration in one transaction, with its row of the history.
      *
-     * @param Closure(): int $start adds the row, and gives its number
-     * @param Closure(): int $time  how long it has taken, in milliseconds
+     * @param Closure(string...): int $start adds the row, with some flags more, and gives its number
+     * @param Closure(): int          $time  how long it has taken, in milliseconds
      */
     private function whole(PlannedMigration $migration, Closure $start, Closure $time): void
     {
@@ -228,7 +225,9 @@ final readonly class Runner
             try {
                 // A trigger can write to a table with no transactions that this user has no right to, and is not shown.
                 $state = $this->retries->hasLeftRows() ? State::Stopped : State::Failed;
-                $this->retries->transaction(fn () => $this->history->finish($start(), 0, $time(), $error, $state === State::Stopped));
+                $this->retries->transaction(fn () => $state === State::Stopped
+                    ? $this->history->finish($start(Attempt::UNDONE), self::ran($migration, $at), $time(), $error, true)
+                    : $this->history->finish($start(), 0, $time(), $error));
             } catch (Throwable) {
                 $state = null;
             }
@@ -239,6 +238,16 @@ final readonly class Runner
                 null => 'It failed or was cut short, and that could not be written to the history. Either all of the migration is there, or nothing.',
             }, $error);
         }
+    }
+
+    /**
+     * How many statements of a migration ran before it failed.
+     *
+     * @param null|int $at the one that failed, counted from 0, or null when it was none of them
+     */
+    private static function ran(PlannedMigration $migration, ?int $at): int
+    {
+        return $at ?? Arr::count($migration->statements());
     }
 
     /**

@@ -77,7 +77,7 @@ final readonly class Status
             $file = $files[$key] ?? null;
             $attempt = $attempts[$key] ?? null;
 
-            if ($attempt?->state === State::Running || $attempt?->state === State::Stopped) {
+            if ($attempt?->isHalfway() === true) {
                 $migrations[] = self::begun($file, $attempt, $isBusy, Arr::contains($off, Rule::OneRun));
             } elseif ($attempt?->isApplied() === true) {
                 $migrations[] = self::ran($file, $attempt);
@@ -191,14 +191,18 @@ final readonly class Status
             ? [($isLockOff ? ', or a run is at it still, which nothing tells with Rule::OneRun off' : '') . ': it began at ' . Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC, and nothing says that it ended', 'have run too']
             : [': it failed' . ($attempt->errorCode === null ? '' : ' with the error ' . Printable::line($attempt->errorCode)), 'have left something'];
 
+        $left = match (true) {
+            Arr::contains($attempt->flags, Attempt::UNDONE) => ', and all was undone but for rows in a table with no transactions',
+            $attempt->done < $attempt->total => ", and the next one can {$next}",
+            default => '',
+        };
+
         return new MigrationStatus(
             Standing::Stopped,
             $name,
             $file,
             $attempt,
-            "{$name} stopped halfway{$how}. It ran {$attempt->done} of {$attempt->total} statements"
-            . ($attempt->done < $attempt->total ? ", and the next one can {$next}" : '')
-            . '. Until someone settles it, no migration runs.'
+            "{$name} stopped halfway{$how}. It ran {$attempt->done} of {$attempt->total} statements{$left}. Until someone settles it with resolve, no migration runs."
         );
     }
 
@@ -235,7 +239,7 @@ final readonly class Status
         $isAllowed = Iter::any($late, static fn (Version $version): bool => $version->value === $file->version->value);
 
         [$standing, $error] = match (true) {
-            $old !== null => [Standing::Renamed, "{$file->path} gives the SQL of " . Printable::name($old) . ', which ran, and has no file any more. Under another name it would run again. Give the file that name back.'],
+            $old !== null => [Standing::Renamed, "{$file->path} gives the SQL of " . Printable::name($old) . ', which ran, and has no file any more. Under another name it would run again. Give the file that name back. If the new one is meant, resolve takes --applied=' . Printable::id($file) . '.'],
             $isLate && !$isAllowed => [Standing::Late, "{$file->path} is late: " . Printable::name($newest) . " ran already, and has a later version. If it ran on no database yet, give its file a version of now. If it can run after that one, migrate takes --allow-out-of-order={$file->version}."],
             default => [$isLate ? Standing::Late : Standing::Pending, self::refusal($file, $target, $off)],
         };

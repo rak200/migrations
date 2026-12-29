@@ -26,7 +26,7 @@ use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 final class MigrationStatusTest extends TestCase
 {
     #[DataProvider('lines')]
-    public function testItsLineSaysWhereItStandsAndWhenItsLastAttemptBegan(string $line, Standing $standing, ?Attempt $attempt): void
+    public function testItsLineSaysWhereItStandsAndWhatBecameOfItsLastAttempt(string $line, Standing $standing, ?Attempt $attempt): void
     {
         $this->assertSame($line, (string) new MigrationStatus($standing, 'blog/20260101000000_a', null, $attempt));
     }
@@ -47,12 +47,19 @@ final class MigrationStatusTest extends TestCase
         yield 'it failed' => ['late     2026-12-26 14:18 UTC  blog/20260101000000_a (failed)', Standing::Late, self::ran(State::Failed)];
 
         yield 'it failed on the server' => ['renamed  2026-12-26 14:18 UTC  blog/20260101000000_a (failed, with the error 12\u{A}05)', Standing::Renamed, self::ran(State::Failed, code: "12\n05")];
+
+        yield 'a person said that the database has it' => ['edited   2026-12-26 14:18 UTC  blog/20260101000000_a (recorded by resolve)', Standing::Edited, self::ran(State::Done, flags: ['NoDrop off', 'resolve'])];
+
+        yield 'a person said that it does not' => ['pending  2026-12-26 14:18 UTC  blog/20260101000000_a (undone, recorded by resolve)', Standing::Pending, self::ran(State::Done, Direction::Down, flags: ['resolve'])];
+
+        yield 'a run that was given something' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Applied, self::ran(State::Done, flags: ['NoDrop off'])];
     }
 
-    private static function ran(State $state, Direction $direction = Direction::Up, ?string $code = null): Attempt
+    /** @param list<string> $flags */
+    private static function ran(State $state, Direction $direction = Direction::Up, ?string $code = null, array $flags = []): Attempt
     {
         $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
 
-        return new Attempt(1, 'blog', new Version('20260101000000'), 'a', $direction, $state, 1, $recorded, null, 2, 1, $code, new DateTimeImmutable('2026-12-26 14:18:59.9', new DateTimeZone('UTC')), null);
+        return new Attempt(1, 'blog', new Version('20260101000000'), 'a', $direction, $state, 1, $recorded, null, 2, 1, $code, new DateTimeImmutable('2026-12-26 14:18:59.9', new DateTimeZone('UTC')), null, $flags);
     }
 }

@@ -191,7 +191,7 @@ final class StatusTest extends TestCase
 
         $this->assertSame(['missing 20260101000000_other', 'missing blog/20260101000001_old', 'renamed blog/20260101000002_new', 'pending blog/20260101000003_twin'], self::standings($status));
         $this->assertSame(
-            ["{$new->path} gives the SQL of blog/20260101000001_old, which ran, and has no file any more. Under another name it would run again. Give the file that name back."],
+            ["{$new->path} gives the SQL of blog/20260101000001_old, which ran, and has no file any more. Under another name it would run again. Give the file that name back. If the new one is meant, resolve takes --applied=blog/20260101000002."],
             $status->errors
         );
         $this->assertSame([self::missing('20260101000000_other')], $status->warnings);
@@ -340,24 +340,25 @@ final class StatusTest extends TestCase
     }
 
     /**
-     * @param list<Rule> $off
-     * @param string     $error what comes after its name, or nothing when there is no error
+     * @param list<Rule>   $off
+     * @param string       $error what comes after its name, or nothing when there is no error
+     * @param list<string> $flags
      */
     #[DataProvider('begun')]
-    public function testOneThatBegan(State $state, int $done, ?string $code, bool $isBusy, array $off, string $standing, string $error): void
+    public function testOneThatBegan(State $state, int $done, ?string $code, bool $isBusy, array $off, string $standing, string $error, array $flags = []): void
     {
         $file = $this->file(0, 'a', 'blog');
 
         foreach ([[$file], []] as $files) {
-            $status = new Status(self::target(), $files, [self::ran($file, $state, done: $done, total: 3, code: $code)], $off, $isBusy);
+            $status = new Status(self::target(), $files, [self::ran($file, $state, done: $done, total: 3, code: $code, flags: $flags)], $off, $isBusy);
 
             $this->assertSame(["{$standing} blog/20260101000000_a"], self::standings($status));
-            $this->assertSame($error === '' ? [] : ["blog/20260101000000_a stopped halfway{$error} Until someone settles it, no migration runs."], $status->errors);
+            $this->assertSame($error === '' ? [] : ["blog/20260101000000_a stopped halfway{$error} Until someone settles it with resolve, no migration runs."], $status->errors);
             $this->assertSame([$files[0] ?? null, [], $isBusy], [$status->migrations[0]->file, $status->warnings, $status->isBusy]);
         }
     }
 
-    /** @return iterable<string, array{State, int, ?string, bool, list<Rule>, string, string}> */
+    /** @return iterable<string, array{0: State, 1: int, 2: ?string, 3: bool, 4: list<Rule>, 5: string, 6: string, 7?: list<string>}> */
     public static function begun(): iterable
     {
         yield 'a run is at it' => [State::Running, 1, null, true, [], 'running', ''];
@@ -371,6 +372,10 @@ final class StatusTest extends TestCase
         yield 'it failed' => [State::Stopped, 2, "12\x1B05", false, [Rule::OneRun], 'stopped', ': it failed with the error 12\u{1B}05. It ran 2 of 3 statements, and the next one can have left something.'];
 
         yield 'it failed, while a run is going on' => [State::Stopped, 2, null, true, [], 'stopped', ': it failed. It ran 2 of 3 statements, and the next one can have left something.'];
+
+        yield 'it failed in a transaction' => [State::Stopped, 2, '1062', false, [], 'stopped', ': it failed with the error 1062. It ran 2 of 3 statements, and all was undone but for rows in a table with no transactions.', ['in a transaction']];
+
+        yield 'its transaction failed at the end' => [State::Stopped, 3, null, false, [], 'stopped', ': it failed. It ran 3 of 3 statements, and all was undone but for rows in a table with no transactions.', ['NoDrop off', 'in a transaction']];
     }
 
     public function testAPendingOneHasToBeOneThatThePlanTakes(): void
@@ -541,7 +546,11 @@ final class StatusTest extends TestCase
         return RecordedMigration::fromPlan(new PlannedMigration($file, $target ?? self::target()));
     }
 
-    /** What the history has of a file that ran, or began to. */
+    /**
+     * What the history has of a file that ran, or began to.
+     *
+     * @param list<string> $flags
+     */
     private static function ran(
         MigrationFile $file,
         State $state = State::Done,
@@ -551,9 +560,10 @@ final class StatusTest extends TestCase
         ?string $code = null,
         ?Target $target = null,
         ?RecordedMigration $recorded = null,
-        ?string $name = null
+        ?string $name = null,
+        array $flags = []
     ): Attempt {
-        return new Attempt(1, $file->module, $file->version, $name ?? $file->name, $direction, $state, 1, $recorded ?? self::recorded($file, $target), null, $total, $done, $code, new DateTimeImmutable('2026-12-26 14:18:40', new DateTimeZone('UTC')), null);
+        return new Attempt(1, $file->module, $file->version, $name ?? $file->name, $direction, $state, 1, $recorded ?? self::recorded($file, $target), null, $total, $done, $code, new DateTimeImmutable('2026-12-26 14:18:40', new DateTimeZone('UTC')), null, $flags);
     }
 
     /** @return list<string> where each one stands, and its name */
@@ -623,6 +633,7 @@ final class StatusTest extends TestCase
             'error_code' => null,
             'started_at' => '2026-12-26 14:18:40.878583',
             'finished_at' => '2026-12-26 14:18:41.000000',
+            'flags' => '[]',
         ];
     }
 }

@@ -15,6 +15,21 @@ use DateTimeImmutable;
  */
 final readonly class Attempt
 {
+    /**
+     * The flag of one that a person recorded with `resolve`. Nothing ran in it.
+     *
+     * @internal
+     */
+    public const string RESOLVED = 'resolve';
+
+    /**
+     * The flag of one that stopped in a transaction. What ran of it was undone, but for the rows that it
+     * wrote to a table with no transactions.
+     *
+     * @internal
+     */
+    public const string UNDONE = 'in a transaction';
+
     /** Takes what a row of the history holds. */
     public function __construct(
         /** Its number in the history. A later attempt has a higher one. */
@@ -47,7 +62,15 @@ final readonly class Attempt
         /** When it began, in UTC, by the clock of the server. */
         public DateTimeImmutable $startedAt,
         /** When it ended, or null when it has not. */
-        public ?DateTimeImmutable $finishedAt
+        public ?DateTimeImmutable $finishedAt,
+        /**
+         * What else there is to know of it: what the run was given that changes what it may do, such as
+         * `NoDrop off`, `in a transaction` for one that stopped in one, and `resolve` for one that a person
+         * recorded.
+         *
+         * @var list<string>
+         */
+        public array $flags = []
     ) {}
 
     /** Whether the database has the migration: it was applied, and not undone since. */
@@ -58,5 +81,13 @@ final readonly class Attempt
             // It left nothing, so it undid nothing.
             Direction::Down => State::Failed,
         };
+    }
+
+    /**
+     * Whether it began, and nothing says that all of it ran, or none: a run is at it, or it stopped halfway.
+     */
+    public function isHalfway(): bool
+    {
+        return $this->state === State::Running || $this->state === State::Stopped;
     }
 }
