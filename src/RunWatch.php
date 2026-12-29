@@ -76,7 +76,7 @@ final readonly class RunWatch
      * Takes where to write.
      *
      * @param Closure(string): void    $out
-     * @param null|Closure(int): mixed $pause lets some microseconds pass
+     * @param null|Closure(int): mixed $pause lets some microseconds pass, and gives false to end before the run does
      */
     public function __construct(
         private Database $database,
@@ -98,26 +98,50 @@ final readonly class RunWatch
             return;
         }
 
+        ($this->out)("The run is of {$run->owner()}.\n" . ($run->isShown ? '' : "The server does not show this user what it executes.\n"));
+        $this->statements($run, "\n", '  ');
+        ($this->out)("\nThe run ended.\n");
+    }
+
+    /**
+     * Follows the run that it is beside, which has begun or is about to. The run says the rest itself, so
+     * this says its statements alone, to go under the name of a migration.
+     */
+    public function beside(): void
+    {
+        do {
+            $run = $this->lock->holder();
+        } while ($run === null && ($this->pause)(self::INTERVAL) !== false);
+
+        if ($run !== null) {
+            $this->statements($run, '  ', '    ');
+        }
+    }
+
+    /**
+     * Says how each statement of a run goes, until the run ends.
+     *
+     * @param string $first  what comes before a statement
+     * @param string $indent what comes before each line on how it goes
+     */
+    private function statements(Run $run, string $first, string $indent): void
+    {
         $session = $run->session;
         $statement = null;
         $due = null;
-        ($this->out)("The run is of {$run->owner()}.\n" . ($run->isShown ? '' : "The server does not show this user what it executes.\n"));
 
         while ($run?->session === $session) {
             $due = $run->statement === $statement ? $due : null;
 
             // It says nothing of a statement in its first second, so the quick ones pass in silence.
             if ($run->sql !== null && $run->seconds >= ($due ?? 1.0)) {
-                ($this->out)(($due === null ? "\n{$run->summary()}\n" : '') . "  {$this->line($run)}\n");
+                ($this->out)(($due === null ? "{$first}{$run->summary()}\n" : '') . "{$indent}{$this->line($run)}\n");
                 $due = $run->seconds + min($run->seconds, self::SILENCE);
             }
 
             $statement = $run->statement;
-            ($this->pause)(self::INTERVAL);
-            $run = $this->lock->holder();
+            $run = ($this->pause)(self::INTERVAL) === false ? null : $this->lock->holder();
         }
-
-        ($this->out)("\nThe run ended.\n");
     }
 
     /** How a statement goes, with the sessions before and behind it when the server says them. */

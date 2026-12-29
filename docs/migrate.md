@@ -6,16 +6,25 @@
 $ vendor/bin/migrations migrate --connection=production
 db-1/app, production
 
-20261217090000_create_users
+  20261217090000_create_plans, outside a transaction. Statements: 1.
+  20261218101500_add_plan_to_users, outside a transaction. Statements: 1.
+
+Pending: 2. With --dry-run, it prints their SQL and runs nothing.
+
+Apply them to db-1/app, production? Type yes: yes
+
+20261217090000_create_plans
   Applied in 0.1 s.
 20261218101500_add_plan_to_users
+  ALTER TABLE users ADD COLUMN plan_id INT REFERENCES plans (id)
+    1 s: waiting for a lock. Sessions with a transaction open, the oldest first: 58. Sessions that wait behind it: 0.
   Another session has a lock that it needs, so it gave up. It tries again in 1 s.
-  Applied in 3.4 s.
+  Applied in 3.2 s.
 
 Applied: 2.
 ```
 
-With nothing pending it writes nothing, and exits 0.
+A statement that takes more than a second has [what it waits for](runs.md#what-a-run-waits-for) under it. With nothing pending, `migrate` writes nothing, and exits 0.
 
 ## Its options
 
@@ -28,6 +37,20 @@ With nothing pending it writes nothing, and exits 0.
 | `-v` | shows what the driver says of [a failure to connect](connection.md#when-it-cannot-connect) |
 
 The SQL of `--dry-run` can be saved to a file with `>`. What is not SQL is a comment in it, and warnings go with the errors.
+
+## In production
+
+In production, a person at a terminal is asked first. Every environment is production, but for those that the [policy file](policy.md#policy) says are for development.
+
+`yes` applies what is shown. With any other answer, or with none in 5 minutes, nothing runs, and it exits 1. No option answers in the place of a person.
+
+Where there is no terminal, as in a pipeline, there is nobody to ask, and it goes ahead. Some deploys have a terminal with nobody at it. There, give it no input:
+
+```
+vendor/bin/migrations migrate --connection=production < /dev/null
+```
+
+While a person reads, another run can end, or a file can change. So once the run has the lock, what is pending is compared with what was shown. When it is something else, nothing runs, and it exits 1.
 
 ## Before anything runs
 
@@ -105,7 +128,7 @@ The message has the file, the step, the statement and what the server says of it
 | Exit code | When | What to do |
 | --- | --- | --- |
 | 0 | everything is applied | |
-| 1 | the run was refused, or a migration failed | what the message says |
+| 1 | the run was refused, a migration failed, or [nobody said `yes`](#in-production) | what the message says |
 | 2 | something was typed wrong, and nothing ran | |
 | 4 | another run is going on, or a statement gave up [its wait for a lock](runs.md#waiting-for-a-lock) for the last time, and nothing of its migration is left | try again later |
 
@@ -118,9 +141,12 @@ use Rak200\Migrations\Runner;
 
 $runner = new Runner($database, $policy, static function (string $text): void { echo $text; });
 
-$plan = $runner->plan();    // the Plan of what is pending
-$plan = $runner->migrate(); // the same, applied
+$plan = $runner->plan();         // the Plan of what is pending
+$plan = $runner->migrate();      // the same, applied
+$plan = $runner->migrate($plan); // only when it is still that one
 ```
+
+It asks nobody. A project that shows the plan to a person first gives it to `migrate()` after a yes. When something else is pending by then, that throws a `ChangedPlanException`, and nothing ran.
 
 | Argument | What it is |
 | --- | --- |

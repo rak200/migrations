@@ -7,6 +7,7 @@ namespace Rak200\Migrations;
 use Closure;
 use PDOException;
 use Rak200\Migrations\Exception\BusyException;
+use Rak200\Migrations\Exception\ChangedPlanException;
 use Rak200\Migrations\Exception\FailedMigrationException;
 use Rak200\Migrations\Exception\HistoryException;
 use Rak200\Migrations\Exception\InvalidMigrationException;
@@ -56,10 +57,12 @@ final readonly class Runner
         private array $late = [],
         ?Closure $pause = null
     ) {
-        $this->say = $say ?? static function (string $text): void {};
+        $say ??= static function (string $text): void {};
+        $this->say = $say;
         $this->history = new History($database, $policy);
         $this->lock = new RunLock($database, $policy);
-        $this->retries = new Retries($database, fn (string $text) => ($this->say)("  {$text}"), $pause);
+        // Not with $this in it, which would keep the connection open after the last use of this object.
+        $this->retries = new Retries($database, static fn (string $text) => $say("  {$text}"), $pause);
     }
 
     /**
@@ -87,27 +90,31 @@ final readonly class Runner
     /**
      * Applies what is pending, and gives it. With nothing pending, it writes nothing.
      *
+     * @param null|Plan $shown what {@see Runner::plan()} gave, where a person saw it and said yes. Then nothing
+     *                         else runs
+     *
      * @throws BusyException             when another run is going on, unless that one leaves nothing to do
+     * @throws ChangedPlanException      when what is pending is not what was shown any more
      * @throws FailedMigrationException  when one fails. The ones before it stay
      * @throws HistoryException          when the history cannot be read or made, or is not of this database
      * @throws InvalidMigrationException when the folders or the names of the files are not what they have to be
      * @throws InvalidRecordException    when what was recorded of one that ran cannot be read
      * @throws RefusedException          when something stops a run, as {@see Status::$errors} says
      */
-    public function migrate(): Plan
+    public function migrate(?Plan $shown = null): Plan
     {
         $status = Status::of($this->database, $this->policy, $this->late);
 
         // It takes no lock then, which would be in the way of a run that has something to do.
         if ($status->isDone()) {
-            return $this->planned($status);
+            return $this->planned($status, $shown);
         }
 
         $this->lock->take();
 
         try {
-            // Again, since another run can have ended after the first look.
-            $plan = $this->planned(Status::of($this->database, $this->policy, $this->late, true));
+            // Again, since another run can have ended after the first look, and minutes after what was shown.
+            $plan = $this->planned(Status::of($this->database, $this->policy, $this->late, true), $shown);
 
             if ($plan->migrations !== []) {
                 $this->history->create();
@@ -124,10 +131,14 @@ final readonly class Runner
         }
     }
 
-    /** The plan of what is pending, when nothing stops it. */
-    private function planned(Status $status): Plan
+    /**
+     * The plan of what is pending, when nothing stops it.
+     *
+     * @param null|Plan $shown the one that a person said yes to, which was said with its warnings
+     */
+    private function planned(Status $status, ?Plan $shown = null): Plan
     {
-        foreach ($status->warnings as $warning) {
+        foreach ($shown === null ? $status->warnings : [] as $warning) {
             ($this->say)("warning: {$warning}\n\n");
         }
 
@@ -136,13 +147,33 @@ final readonly class Runner
         }
 
         $files = $status->pending();
-
-        return new Plan(
+        $plan = new Plan(
             $this->database->target,
             $files,
             $this->policy->off($this->database->environment),
             $files === [] ? [] : TransactionlessTables::names($this->database)
         );
+
+        // With nothing left to run, another run did what was asked for.
+        if ($shown !== null && $files !== [] && self::outline($plan) !== self::outline($shown)) {
+            throw new ChangedPlanException('What is pending is not what was shown any more, so nothing ran. Another run ended meanwhile, or a file changed.');
+        }
+
+        return $plan;
+    }
+
+    /**
+     * What tells a plan from another: its migrations, their SQL, and whether each runs in a transaction.
+     *
+     * @return list<array{string, string, bool}>
+     */
+    private static function outline(Plan $plan): array
+    {
+        return Arr::map($plan->migrations, static fn (PlannedMigration $migration): array => [
+            $migration->file->path,
+            RecordedMigration::fromPlan($migration)->checksum,
+            $migration->inTransaction,
+        ]);
     }
 
     private function apply(PlannedMigration $migration, int $batch): void

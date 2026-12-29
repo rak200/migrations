@@ -7,6 +7,7 @@ namespace Rak200\Migrations;
 use Closure;
 use InvalidArgumentException;
 use Rak200\Migrations\Exception\BusyException;
+use Rak200\Migrations\Exception\ChangedPlanException;
 use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\FailedMigrationException;
 use Rak200\Migrations\Exception\HistoryException;
@@ -24,6 +25,7 @@ use Rak200\Utils\Str;
 use Throwable;
 
 use function escapeshellarg;
+use function getcwd;
 
 /**
  * The command that a project runs in a terminal, with a verb such as `lint`.
@@ -40,20 +42,34 @@ final readonly class Console
         'make' => ['<name>', ['--module' => '<module>'], 'Writes a new migration, and prints its path.'],
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
         'lint' => [null, [], 'Checks every migration for every server, and warns of what is risky. It exits 1 for an error.'],
-        'migrate' => [null, ['--connection' => '<name>', '--dry-run' => null, '--lock-timeout' => '<limit>', '--allow-out-of-order' => '<versions>', '-v' => null], 'Applies the migrations that are pending. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.'],
+        'migrate' => [null, ['--connection' => '<name>', '--dry-run' => null, '--lock-timeout' => '<limit>', '--allow-out-of-order' => '<versions>', '-v' => null], 'Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.'],
         'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
         'watch' => [null, ['--connection' => '<name>', '-v' => null], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
         'cancel' => [null, ['--connection' => '<name>', '-v' => null], 'Stops the run that is going on, and its statement on the server.'],
     ];
 
+    /** The option of the `watch` that `migrate` starts beside it. The help leaves it out, since no person types it. */
+    private const string BESIDE = '--beside';
+
     /**
-     * Takes where to write.
+     * Takes where to write, and where a person answers.
      *
-     * @param Closure(string): void    $out   what a verb gives, such as SQL
-     * @param Closure(string): void    $err   what went wrong, and what to type next
-     * @param null|Closure(int): mixed $pause lets some microseconds pass, in the place of `usleep()`
+     * @param Closure(string): void    $out     what a verb gives, such as SQL
+     * @param Closure(string): void    $err     what went wrong, what to type next, and a question
+     * @param null|Closure(): string   $read    gives the line that a person types, or null where there is no
+     *                                          terminal, and so nobody to ask
+     * @param list<string>             $command what starts this same command in another process, in the same
+     *                                          folder, such as `[PHP_BINARY, 'bin/console']`. With none,
+     *                                          `migrate` has no `watch` beside it
+     * @param null|Closure(int): mixed $pause   lets some microseconds pass, in the place of `usleep()`
      */
-    public function __construct(private Closure $out, private Closure $err, private ?Closure $pause = null) {}
+    public function __construct(
+        private Closure $out,
+        private Closure $err,
+        private ?Closure $read,
+        private array $command = [],
+        private ?Closure $pause = null
+    ) {}
 
     /**
      * Runs what was typed.
@@ -98,6 +114,10 @@ final readonly class Console
             } . self::next($program, $isUndone ? $verb : 'status', $options) . "\n");
 
             return $isLocked ? ExitCode::Busy : ExitCode::Failed;
+        } catch (ChangedPlanException $error) {
+            ($this->err)("{$error->getMessage()}\n\nThis shows what is pending now, and asks again:\n\n  " . self::next($program, $verb, $options) . "\n");
+
+            return ExitCode::Failed;
         } catch (InvalidCommandException $error) {
             ($this->err)("{$error->getMessage()}\n\n  " . self::usage($program, $verb) . "\n");
 
@@ -134,21 +154,25 @@ final readonly class Console
     /** @param array<string, string> $options */
     private function verb(string $verb, string $operand, array $options): ExitCode
     {
-        $path = $options['--config'] ?? 'migrations.php';
+        $options += ['--connection' => 'default', '--config' => 'migrations.php'];
 
-        if (!File::isFile($path)) {
-            throw new InvalidCommandException("There is no policy file {$path}. Type this at the project's root, or say where the file is with --config=.");
+        if (!File::isFile($options['--config'])) {
+            throw new InvalidCommandException("There is no policy file {$options['--config']}. Type this at the project's root, or say where the file is with --config=.");
         }
 
-        $policy = Policy::load($path);
+        // Before the file is read, since it can go to another folder.
+        $folder = getcwd();
+        $policy = Policy::load($options['--config']);
 
         return match ($verb) {
             'make' => $this->make($policy, $operand, $options['--module'] ?? null),
             'sql' => $this->sql($policy, $options['--target'] ?? null),
             'lint' => $this->lint($policy),
-            'migrate' => $this->migrate($policy, $options),
-            'status' => $this->status($policy, self::database($policy, $options['--connection'] ?? 'default'), Arr::hasKey($options, '--check')),
-            default => $this->reach($verb, $policy, self::database($policy, $options['--connection'] ?? 'default')),
+            'migrate' => $this->migrate($policy, $options, $folder === false ? null : $folder),
+            'status' => $this->status($policy, self::database($policy, $options['--connection']), Arr::hasKey($options, '--check')),
+            default => Arr::hasKey($options, self::BESIDE)
+                ? $this->beside($policy, $options['--connection'], $options[self::BESIDE])
+                : $this->reach($verb, $policy, self::database($policy, $options['--connection'])),
         };
     }
 
@@ -189,8 +213,11 @@ final readonly class Console
         return $lint->errors === [] ? ExitCode::Done : ExitCode::Failed;
     }
 
-    /** @param array<string, string> $options */
-    private function migrate(Policy $policy, array $options): ExitCode
+    /**
+     * @param array<string, string> $options
+     * @param null|string           $folder  where the command was typed
+     */
+    private function migrate(Policy $policy, array $options, ?string $folder): ExitCode
     {
         try {
             $limit = Arr::hasKey($options, '--lock-timeout') ? new LockTimeout($options['--lock-timeout']) : null;
@@ -202,32 +229,89 @@ final readonly class Console
             throw new InvalidCommandException($error->getMessage(), previous: $error);
         }
 
-        $database = self::database($policy, $options['--connection'] ?? 'default', $limit);
         $isDry = Arr::hasKey($options, '--dry-run');
-        $pause = $this->pause;
 
-        $runner = new Runner(
-            $database,
-            $policy,
-            // What it says is no SQL, and that of a dry run can be saved to a file.
-            $isDry ? $this->err : $this->out,
-            $late,
-            $pause === null ? null : static fn (int $seconds): mixed => $pause($seconds * 1_000_000)
-        );
+        // Before this one connects. WatchProcess says why.
+        $watch = $isDry || $this->command === [] ? null : WatchProcess::start([
+            ...$this->command, 'watch', self::BESIDE . '=php://stdin', "--connection={$options['--connection']}", "--config={$options['--config']}",
+        ], $folder);
 
-        if ($isDry) {
-            $sql = Arr::map($runner->plan()->migrations, static fn (PlannedMigration $migration): string => "-- {$migration->file->path}, "
-                . ($migration->inTransaction ? 'in' : 'outside') . " a transaction\n" . self::written($migration));
-            ($this->out)("-- {$database->name}, {$database->environment}\n\n" . Str::join($sql) . ($sql === [] ? "-- Nothing is pending.\n" : '-- Pending: ' . Arr::count($sql) . ". Nothing ran.\n"));
+        try {
+            $database = self::database($policy, $options['--connection'], $limit);
+            $pause = $this->pause;
+            $runner = static fn (Closure $say): Runner => new Runner(
+                $database,
+                $policy,
+                $say,
+                $late,
+                $pause === null ? null : static fn (int $seconds): mixed => $pause($seconds * 1_000_000)
+            );
 
-            return ExitCode::Done;
+            // What it says is no SQL, and the SQL of a dry run can be saved to a file.
+            return $isDry ? $this->show($runner($this->err)->plan(), $database) : $this->apply($policy, $database, $runner, $watch);
+        } finally {
+            $watch?->end();
         }
+    }
 
-        ($this->out)("{$database->name}, {$database->environment}\n\n");
-        $applied = Arr::count($runner->migrate()->migrations);
-        ($this->out)($applied === 0 ? "Nothing is pending.\n" : "\nApplied: {$applied}.\n");
+    /** Prints the SQL of what is pending, and runs nothing. */
+    private function show(Plan $plan, Database $database): ExitCode
+    {
+        $sql = Arr::map($plan->migrations, static fn (PlannedMigration $migration): string => "-- {$migration->file->path}, " . self::place($migration) . "\n" . self::written($migration));
+        ($this->out)("-- {$database->name}, {$database->environment}\n\n" . Str::join($sql) . ($sql === [] ? "-- Nothing is pending.\n" : '-- Pending: ' . Arr::count($sql) . ". Nothing ran.\n"));
 
         return ExitCode::Done;
+    }
+
+    /**
+     * Applies what is pending. In production, a person at a terminal says yes first.
+     *
+     * @param Closure(Closure(string): void): Runner $runner makes one that says what it does with that function
+     */
+    private function apply(Policy $policy, Database $database, Closure $runner, ?WatchProcess $watch): ExitCode
+    {
+        ($this->out)("{$database->name}, {$database->environment}\n\n");
+        $shown = null;
+
+        if ($this->read !== null && $policy->isProduction($database->environment)) {
+            // Its warnings go where the question does. The other output can be a file.
+            $shown = $runner($this->err)->plan();
+
+            if ($shown->migrations !== [] && !$this->isConfirmed($shown, $database, $this->read)) {
+                ($this->err)("Nobody said yes, so nothing ran.\n");
+
+                return ExitCode::Failed;
+            }
+        }
+
+        // With no lock, watch would find no run.
+        $watch = new RunLock($database, $policy)->isOff ? null : $watch;
+        $plan = $runner(function (string $text) use ($watch): void {
+            // Before it has the lock, it says nothing but a warning when nothing is pending.
+            $watch?->begin();
+            ($this->out)($text);
+        })->migrate($shown);
+        ($this->out)($plan->migrations === [] ? "Nothing is pending.\n" : "\nApplied: " . Arr::count($plan->migrations) . ".\n");
+
+        return ExitCode::Done;
+    }
+
+    /**
+     * Shows what is pending, and asks whether to apply it. No option answers in the place of a person.
+     *
+     * @param Closure(): string $read
+     */
+    private function isConfirmed(Plan $plan, Database $database, Closure $read): bool
+    {
+        $list = Arr::map($plan->migrations, static fn (PlannedMigration $migration): string => '  ' . Printable::name($migration->file) . ', '
+            . self::place($migration) . '. Statements: ' . Arr::count($migration->statements()) . ".\n");
+
+        ($this->err)(Str::join($list) . "\nPending: " . Arr::count($list) . ". With --dry-run, it prints their SQL and runs nothing.\n\n"
+            . "Apply them to {$database->name}, {$database->environment}? Type yes: ");
+        $answer = $read();
+        ($this->err)("\n");
+
+        return Str::lower(Str::trim($answer)) === 'yes';
     }
 
     private function status(Policy $policy, Database $database, bool $check): ExitCode
@@ -273,6 +357,29 @@ final readonly class Console
         ($this->out)(Str::format("%s. Warnings: %d. Errors: %d.\n", $count, Arr::count($warnings), Arr::count($errors)));
     }
 
+    /**
+     * Says what the statements of the run beside it do, in the process that `migrate` starts for it.
+     *
+     * @param string $input the path of its input, which says when the run begins and when it is over
+     */
+    private function beside(Policy $policy, string $connection, string $input): ExitCode
+    {
+        // It does not connect before that. A person can take minutes to answer, or say no.
+        $pause = WatchProcess::wait($input);
+
+        try {
+            if ($pause !== null) {
+                $database = self::database($policy, $connection);
+                new RunWatch($database, new RunLock($database, $policy), $this->out, $pause)->beside();
+            }
+        } catch (Throwable $error) {
+            // The run goes on, and has nothing to do with it.
+            ($this->out)("  Nothing says what a statement waits for, since watch failed: {$error->getMessage()}\n");
+        }
+
+        return ExitCode::Done;
+    }
+
     /** Watches a run that is going on, or stops it. Either finds it by its lock. */
     private function reach(string $verb, Policy $policy, Database $database): ExitCode
     {
@@ -291,6 +398,12 @@ final readonly class Console
         new RunWatch($database, $lock, $this->out, $this->pause)->follow();
 
         return ExitCode::Done;
+    }
+
+    /** Where a migration runs, for a person. */
+    private static function place(PlannedMigration $migration): string
+    {
+        return ($migration->inTransaction ? 'in' : 'outside') . ' a transaction';
     }
 
     /** The SQL of a migration, with its values in it. */
@@ -344,7 +457,7 @@ final readonly class Console
      */
     private static function options(string $verb, array $typed): array
     {
-        $takes = [...self::VERBS[$verb][1], '--config' => '<file>'];
+        $takes = [...self::VERBS[$verb][1], '--config' => '<file>', ...($verb === 'watch' ? [self::BESIDE => '<input>'] : [])];
         $options = [];
 
         foreach ($typed as $option) {

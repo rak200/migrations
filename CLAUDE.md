@@ -31,8 +31,9 @@ src/               # Migration, Version, and Folders, which finds each Migration
 │                  # Runner, which applies what is pending, each in a transaction unless it is a
 │                  # NonTransactionalMigration or the server cannot undo it (TransactionlessTables);
 │                  # RunLock, which one run at a time has, and the Run that has it; Retries, which runs again
-│                  # what gave up a lock, by the LockTimeout; RunWatch, what a run waits for, and RunCancel,
-│                  # which stops it, each from a session of its own;
+│                  # what gave up a lock, by the LockTimeout; RunWatch, what a run waits for, also in the
+│                  # WatchProcess that `migrate` has beside it, and RunCancel, which stops it, each from a
+│                  # session of its own;
 │                  # Console, which reads what was typed and ends in an ExitCode; Lint, what is wrong or
 │                  # risky in every migration
 └── Exception/     # what the library throws
@@ -40,9 +41,11 @@ tests/
 ├── Unit/          # one class per unit, each naming what it covers
 ├── Integration/   # what a plan holds and what it refuses, what a connection is set for, what a history keeps,
 │                  # what `status` says of a database, what `migrate` leaves when it fails, is killed or loses
-│                  # its connection, and how a run is kept alone, waits and is stopped, on MariaDB and
-│                  # PostgreSQL (group `database`), and the script in a process of its own
-└── Fixtures/      # a temporary folder, a connection to no server, the command in a process of its own, a
-                   # migration with every kind of step, and the statements that DropGuard refuses and lets through
+│                  # its connection, when it asks, how a run is kept alone, waits and is stopped, and the
+│                  # `watch` beside it, on MariaDB and PostgreSQL (group `database`), and the script in a
+│                  # process of its own
+└── Fixtures/      # a temporary folder, a connection to no server, the command in a process of its own, the
+                   # processes of the system, a migration with every kind of step, and the statements that
+                   # DropGuard refuses and lets through
 docs/              # one page per unit, indexed by docs/README.md
 ```

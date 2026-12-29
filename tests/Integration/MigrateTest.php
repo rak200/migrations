@@ -84,6 +84,60 @@ final class MigrateTest extends CommandTestCase
         $this->assertSame([], $this->tables());
     }
 
+    #[DataProvider('engines')]
+    public function testAPersonAtATerminalIsAskedFirst(Engine $engine): void
+    {
+        $this->make($engine);
+        $this->file('00_plans', 'CREATE TABLE plans (id INT PRIMARY KEY, price INT)');
+        $where = $engine === Engine::MariaDB ? 'outside' : 'in';
+        $question = <<<TEXT
+            SERVER/migrations_app, test
+
+              20260101000000_plans, {$where} a transaction. Statements: 1.
+
+            Pending: 1. With --dry-run, it prints their SQL and runs nothing.
+
+            Apply them to SERVER/migrations_app, test? Type yes:
+            TEXT;
+
+        // What is typed is there too, as the terminal shows it.
+        $this->assertSame([1, "{$question} no\n\nNobody said yes, so nothing ran.\n"], $this->answer('no'));
+        $this->assertSame([], $this->tables());
+
+        $this->assertSame([0, "{$question} yes\n\n20260101000000_plans\n  Applied in N s.\n\nApplied: 1.\n"], $this->answer('yes'));
+        $this->assertSame(['1 done 1/1'], $this->rows());
+    }
+
+    /** What others do while a person reads the question. */
+    #[DataProvider('engines')]
+    public function testWhatWasShownIsReadAgainUnderTheLock(Engine $engine): void
+    {
+        $this->make($engine);
+        $this->file('00_plans', 'CREATE TABLE plans (id INT PRIMARY KEY, price INT)');
+
+        [$code, $out] = $this->type('migrate', read: function (): string {
+            $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
+
+            return 'yes';
+        });
+
+        $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\nNothing is pending.\n"], [$code, $out]);
+        $this->assertSame(['1 done 1/1'], $this->rows());
+
+        $this->file('01_rows', 'INSERT INTO plans VALUES (1, 10)');
+
+        [$code, $out, $err] = $this->type('migrate', read: function (): string {
+            $this->file('01_rows', 'INSERT INTO plans VALUES (1, 100)');
+
+            return 'yes';
+        });
+
+        $this->assertSame([ExitCode::Failed, "SERVER/migrations_app, test\n\n"], [$code, $out]);
+        $this->assertStringContainsString('What is pending is not what was shown any more, so nothing ran.', $err);
+        $this->assertSame([['1 done 1/1'], []], [$this->rows(), $this->plans()]);
+        $this->assertSame(ExitCode::Pending, $this->type('status --check')[0], 'The lock is free.');
+    }
+
     /** The second of its three statements waits for a row, and the test looks at what is there. */
     #[DataProvider('ways')]
     public function testWhatIsThereWhileItRuns(Engine $engine, bool $inTransaction): void
@@ -559,12 +613,15 @@ final class MigrateTest extends CommandTestCase
         }
     }
 
-    /** @return array{int, string, string} how a run ended, and what it said since its last line that was read */
-    private function end(RunningCommand $runner): array
+    /** @return array{int, string} how `migrate` ended at a terminal, where a person typed this, and all that is there */
+    private function answer(string $typed): array
     {
-        [$code, $out, $err] = $runner->end();
+        $command = $this->start($this->command('migrate'), true);
+        $said = $command->until('Type yes: ');
+        $command->type($typed);
+        [$code, $rest] = $command->end();
 
-        return [$code, $this->letters($out), $this->letters($err)];
+        return [$code, $this->letters(self::withoutWatch(str_replace("\r\n", "\n", $said . $rest)))];
     }
 
     /** @return list<mixed> each attempt after what {@see self::prepare()} ran: its run, its state, and how many statements ran */

@@ -17,6 +17,7 @@ use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use function dirname;
 use function explode;
 use function getenv;
+use function preg_match;
 use function preg_replace;
 use function str_replace;
 use function var_export;
@@ -135,10 +136,11 @@ abstract class CommandTestCase extends DatabaseTestCase
      * @param null|string              $user  who connects, or null for one with every right
      * @param string                   $calls what else the policy has
      * @param null|Closure(int): mixed $pause what happens in the place of each pause
+     * @param null|Closure(): string   $read  what a person types, or null with no terminal
      *
      * @return array{ExitCode, string, string}
      */
-    final protected function type(string $typed, ?string $user = self::USER, string $calls = '', ?Closure $pause = null): array
+    final protected function type(string $typed, ?string $user = self::USER, string $calls = '', ?Closure $pause = null, ?Closure $read = null): array
     {
         $out = '';
         $err = '';
@@ -150,7 +152,8 @@ abstract class CommandTestCase extends DatabaseTestCase
             static function (string $text) use (&$err): void {
                 $err .= $text;
             },
-            $pause
+            $read,
+            pause: $pause
         )->run(['bin/migrations', ...explode(' ', $typed), '--config=' . $this->policy($user, $calls)]);
 
         return [$code, $this->letters($out), $this->letters($err)];
@@ -163,11 +166,11 @@ abstract class CommandTestCase extends DatabaseTestCase
      */
     final protected function startMigrate(string $options = '--lock-timeout=none'): RunningCommand
     {
-        $command = $this->start([PHP_BINARY, dirname(__DIR__, 2) . '/bin/migrations', 'migrate', ...explode(' ', $options), '--config=' . $this->policy()]);
+        $command = $this->start($this->command("migrate {$options}"));
         // The database, an empty line, and the name of the migration.
         $said = $command->line() . $command->line() . $command->line();
 
-        if (preg_replace('~^[^\n]+\n\n[\w/]+\n$~D', '', $said) !== '') {
+        if (preg_match('~^[^\n]+\n\n[\w/]+\n$~D', $said) !== 1) {
             self::fail("It did not begin. It says: {$said}" . $command->end()[2]);
         }
 
@@ -175,13 +178,46 @@ abstract class CommandTestCase extends DatabaseTestCase
     }
 
     /**
+     * What starts the command of the project in a process of its own.
+     *
+     * @param string $typed the verb and its options, with a space between them
+     *
+     * @return non-empty-list<string>
+     */
+    final protected function command(string $typed): array
+    {
+        return [PHP_BINARY, dirname(__DIR__, 2) . '/bin/migrations', ...explode(' ', $typed), '--config=' . $this->policy()];
+    }
+
+    /**
      * Starts a command that ends with the test.
      *
      * @param list<string> $command
      */
-    final protected function start(array $command): RunningCommand
+    final protected function start(array $command, bool $hasTerminal = false): RunningCommand
     {
-        return $this->started[] = new RunningCommand($command);
+        return $this->started[] = new RunningCommand($command, $hasTerminal);
+    }
+
+    /**
+     * Waits for the end of a run that a test started.
+     *
+     * @return array{int, string, string} its exit code, and what it said since its last line that was read
+     */
+    final protected function end(RunningCommand $runner): array
+    {
+        [$code, $out, $err] = $runner->end();
+
+        return [$code, $this->letters(self::withoutWatch($out)), $this->letters($err)];
+    }
+
+    /**
+     * What a run said, without what the `watch` beside it says of a statement that takes a second or more.
+     * On a slow machine that can be any of them.
+     */
+    final protected static function withoutWatch(string $text): string
+    {
+        return (string) preg_replace('~^  (?!Applied |Another )\S.*\n(?=    \d+ s: )|^    \d+ s: .*\n~m', '', $text);
     }
 
     /** The text, with letters in the place of what changes from one run to the next. */

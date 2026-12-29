@@ -13,6 +13,7 @@ use Rak200\Migrations\Connection;
 use Rak200\Migrations\Database;
 use Rak200\Migrations\Engine;
 use Rak200\Migrations\Exception\BusyException;
+use Rak200\Migrations\Exception\ChangedPlanException;
 use Rak200\Migrations\Exception\FailedMigrationException;
 use Rak200\Migrations\Exception\RefusedException;
 use Rak200\Migrations\Migration;
@@ -29,14 +30,17 @@ use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\Migrations\Version;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
+use WeakReference;
 
 use function array_map;
 use function array_reverse;
 use function preg_match;
 use function preg_replace;
+use function rename;
 use function rtrim;
 use function str_repeat;
 use function str_starts_with;
+use function unlink;
 use function usleep;
 use function var_export;
 
@@ -265,6 +269,84 @@ final class RunnerTest extends TestCase
             $this->said()
         );
         $this->assertNotContains('create', $this->ran());
+    }
+
+    /** The one who said yes saw the warnings with it. */
+    public function testWhatWasShownRunsWithNoWarningAgain(): void
+    {
+        $this->rows('01_b', 'b');
+        $gone = new MigrationFile($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_gone.php')->path);
+        $answers = $this->history($this->ranBefore($gone));
+
+        $shown = $this->runner(answers: $answers)->plan();
+        $this->assertStringStartsWith('warning: These ran, and have no file here:', $this->said);
+
+        $plan = $this->runner(answers: $answers)->migrate($shown);
+        $this->assertSame([self::paths($shown->migrations), "20260101000001_b\n  Applied in N s.\n"], [self::paths($plan->migrations), $this->said()]);
+    }
+
+    /**
+     * @param Closure(TemporaryFolder): mixed         $change  what happened after it was shown
+     * @param array<string, Answer|Closure(): Answer> $answers what the server says after that
+     */
+    #[DataProvider('changes')]
+    public function testWhenWhatIsPendingIsNotWhatWasShownNothingRuns(Closure $change, array $answers = []): void
+    {
+        $this->rows('00_a', 'a');
+        $this->rows('01_b', 'b');
+        $shown = $this->runner()->plan();
+        $change($this->folder);
+
+        try {
+            $this->runner(answers: $answers)->migrate($shown);
+            $this->fail('It ran something that nobody was shown.');
+        } catch (ChangedPlanException $error) {
+            $this->assertSame('What is pending is not what was shown any more, so nothing ran. Another run ended meanwhile, or a file changed.', $error->getMessage());
+        }
+
+        $this->assertSame([['lock', 'release'], ''], [$this->ran(), $this->said]);
+    }
+
+    /** @return iterable<string, array{0: Closure(TemporaryFolder): mixed, 1?: array<string, Answer>}> */
+    public static function changes(): iterable
+    {
+        $insert = static fn (string $table): string => "yield Insert::create()->into('{$table}')->columns('id')->values(1);";
+
+        yield 'one more' => [static fn (TemporaryFolder $folder): mixed => $folder->migration($insert('c'), 'migrations/20260101000002_c.php')];
+
+        yield 'one less' => [static fn (TemporaryFolder $folder): mixed => unlink("{$folder->path}/migrations/20260101000000_a.php")];
+
+        yield 'another name' => [static fn (TemporaryFolder $folder): mixed => rename("{$folder->path}/migrations/20260101000001_b.php", "{$folder->path}/migrations/20260101000001_c.php")];
+
+        yield 'other SQL' => [static fn (TemporaryFolder $folder): mixed => $folder->migration($insert('c'), 'migrations/20260101000001_b.php')];
+
+        yield 'outside a transaction' => [static fn (): null => null, ['SELECT t.table_name' => [['name' => 'b']], 'SELECT table_name AS name' => []]];
+    }
+
+    /** All of it, before this one has the lock or while it waits for that. */
+    public function testWhatAnotherRunAppliedMeanwhileIsNoReasonToFail(): void
+    {
+        $file = $this->rows('00_a', 'a');
+        $shown = $this->runner()->plan();
+        $applied = $this->history($this->ranBefore($file));
+
+        $this->assertSame([[], []], [$this->runner(answers: $applied)->migrate($shown)->migrations, $this->ran()]);
+
+        $late = ['SELECT table_comment' => FakePdo::series(false, 'rak200/migrations, format 1'), 'SELECT EXISTS' => FakePdo::series(0, 0, 1)];
+        $this->assertSame([[], ['lock', 'release']], [$this->runner(answers: $late + $applied)->migrate($shown)->migrations, $this->ran()]);
+    }
+
+    /** In a process that goes on, such as one that runs tests. */
+    public function testItsConnectionIsNotKeptAfterItsLastUse(): void
+    {
+        $this->rows('00_a', 'a');
+        $runner = $this->runner();
+        $runner->migrate();
+        $pdo = WeakReference::create($this->pdo);
+
+        unset($runner, $this->pdo);
+
+        $this->assertNull($pdo->get());
     }
 
     public function testItRecordsWhatItWasGivenThatChangesWhatItMayDo(): void

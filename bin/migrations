@@ -67,7 +67,20 @@ register_shutdown_function(static function () use ($run): void {
 });
 
 // Not $argv, which the analyser takes for a variable that PHP 8.5 may leave out.
-$typed = array_filter((array) ($_SERVER['argv'] ?? []), is_string(...));
+$typed = array_values(array_filter((array) ($_SERVER['argv'] ?? []), is_string(...)));
+
+// Some deploys have a terminal with nobody at it, so the answer has 5 minutes. After 10 the server would end
+// the session that waits. Windows cannot wait for a terminal like that.
+$read = static function (): string {
+    $in = [STDIN];
+    $none = null;
+
+    return PHP_OS_FAMILY === 'Windows' || stream_select($in, $none, $none, 300) === 1 ? (string) fgets(STDIN) : '';
+};
+
+// This same file as it was typed, for the process that says what a statement waits for. On Windows there is no
+// such process, as nobody has tried one there.
+$command = PHP_OS_FAMILY === 'Windows' ? [] : [PHP_BINARY, ...array_slice($typed, 0, 1)];
 
 $code = new Console(
     static function (string $text): void {
@@ -75,8 +88,10 @@ $code = new Console(
     },
     static function (string $text): void {
         fwrite(STDERR, $text);
-    }
-)->run(array_values($typed));
+    },
+    stream_isatty(STDIN) ? $read : null,
+    $command
+)->run($typed);
 $run->ended = true;
 
 exit($code->value);

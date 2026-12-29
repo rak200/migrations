@@ -98,7 +98,7 @@ final class RunTest extends CommandTestCase
         $runner = $this->begin(self::RAW, '1s');
         [$lock] = $this->lock($engine);
         // Between two tries, when the server has nothing to do for it.
-        $this->assertSame(self::AGAIN, $runner->line());
+        $this->assertStringEndsWith(self::AGAIN, $runner->until(self::AGAIN));
         $this->assertSame([true, null], [$lock->holder()?->isShown, $lock->holder()?->sql]);
 
         $runner->kill();
@@ -652,14 +652,6 @@ final class RunTest extends CommandTestCase
         $this->build('01_change', $body);
 
         return $this->startMigrate("--lock-timeout={$limit}");
-    }
-
-    /** @return array{int, string, string} how a run ended, and what it said since its last line that was read */
-    private function end(RunningCommand $runner): array
-    {
-        [$code, $out, $err] = $runner->end();
-
-        return [$code, $this->letters($out), $this->letters($err)];
     }
 
     /** @return list<mixed> the columns of the table, as another session sees them */

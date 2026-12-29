@@ -23,6 +23,7 @@ use function array_unique;
 use function array_values;
 use function count;
 use function str_contains;
+use function str_starts_with;
 
 /**
  * What it says of what the servers answer. What they answer is for the database group to prove.
@@ -197,6 +198,54 @@ final class RunWatchTest extends TestCase
         $this->follow(Engine::MariaDB, [self::look(3.0)], $error);
     }
 
+    public function testBesideItsRunItSaysTheStatementsAlone(): void
+    {
+        $said = $this->follow(Engine::PostgreSQL, [
+            self::look(0.9),
+            self::look(1.4),
+            self::look(2.8),
+            self::look(1.0, 'UPDATE t SET a = 1', 'the second'),
+        ], ['blockers' => '58', 'transactions' => null, 'behind' => 3], method: 'beside');
+
+        $this->assertSame(<<<'TEXT'
+              ALTER TABLE t ADD a INT
+                1 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 3.
+                2 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 3.
+              UPDATE t SET a = 1
+                1 s: waiting for a lock. Sessions that block it: 58. Sessions that wait behind it: 3.
+
+            TEXT, $said);
+        $this->assertSame([500000, 500000, 500000, 500000], $this->pauses);
+    }
+
+    public function testBesideItsRunItWaitsForTheRunToBegin(): void
+    {
+        $said = $this->follow(Engine::MariaDB, [null, null, self::look(3.0), self::look(3.5)], method: 'beside');
+
+        $this->assertSame("  ALTER TABLE t ADD a INT\n    3 s: running.\n", $said);
+        $this->assertSame([500000, 500000, 500000, 500000], $this->pauses);
+    }
+
+    /** @param list<null|array<string, mixed>> $looks */
+    #[DataProvider('ends')]
+    public function testItEndsBeforeTheRunDoesWhenItIsToldTo(string $method, array $looks, int $pauses, string $said): void
+    {
+        $this->assertSame($said, $this->follow(Engine::MariaDB, $looks, pdo: $pdo, method: $method, until: $pauses));
+        $this->assertCount($pauses, $this->pauses);
+        // It asks for the run once before each pause, and no more after the last.
+        $this->assertCount($pauses, array_filter($pdo->ran, static fn (array $ran): bool => str_starts_with($ran[0], 'SELECT l.')));
+    }
+
+    /** @return iterable<string, array{string, list<null|array<string, mixed>>, int, string}> */
+    public static function ends(): iterable
+    {
+        yield 'with no run yet' => ['beside', [null, null, null, null], 2, ''];
+
+        yield 'in the middle of one' => ['beside', [self::look(3.0), self::look(30.0), self::look(300.0)], 2, "  ALTER TABLE t ADD a INT\n    3 s: running.\n    30 s: running.\n"];
+
+        yield 'when it is not beside it' => ['follow', [self::look(0.5), self::look(1.5)], 1, "The run is of deployer, in session 61.\n\nThe run ended.\n"];
+    }
+
     /** @return array<string, mixed> a run as the server shows it */
     private static function look(float $seconds, ?string $sql = self::ADD, ?string $statement = 'the first'): array
     {
@@ -206,14 +255,16 @@ final class RunWatchTest extends TestCase
     /**
      * What it says of a run.
      *
-     * @param list<array<string, mixed>>             $looks the run at each look, until it ends
+     * @param list<null|array<string, mixed>>        $looks  the run at each look, or null for none, until it ends
      * @param null|array<string, mixed>|PDOException $queue
+     * @param string                                 $method `follow`, or `beside`
+     * @param int                                    $until  the pause that ends it
      *
      * @param-out FakePdo $pdo
      */
-    private function follow(Engine $engine, array $looks, array|PDOException|null $queue = null, ?FakePdo &$pdo = null): string
+    private function follow(Engine $engine, array $looks, array|PDOException|null $queue = null, ?FakePdo &$pdo = null, string $method = 'follow', int $until = 0): string
     {
-        $holder = FakePdo::series(...[...array_map(static fn (array $run): array => [$run], $looks), []]);
+        $holder = FakePdo::series(...[...array_map(static fn (?array $run): array => $run === null ? [] : [$run], $looks), []]);
         $answer = $queue instanceof PDOException ? $queue : array_values(array_filter([$queue]));
         $pdo = match ($engine) {
             Engine::MariaDB => new FakePdo('mysql', '12.3.4-MariaDB-ubu2404', ['SELECT CONCAT' => 'db-1/app', 'SELECT l.' => $holder, "SELECT\n" => $answer]),
@@ -222,12 +273,14 @@ final class RunWatchTest extends TestCase
         $policy = Policy::create()->targets('12.3', '18')->turnOff(Rule::RightDatabase);
         $database = new Database(new Connection($pdo, 'production'), $policy);
         $said = '';
-
-        new RunWatch($database, new RunLock($database, $policy), static function (string $text) use (&$said): void {
+        $watch = new RunWatch($database, new RunLock($database, $policy), static function (string $text) use (&$said): void {
             $said .= $text;
-        }, function (int $microseconds): void {
+        }, function (int $microseconds) use ($until): bool {
             $this->pauses[] = $microseconds;
-        })->follow();
+
+            return count($this->pauses) !== $until;
+        });
+        $method === 'beside' ? $watch->beside() : $watch->follow();
 
         return $said;
     }

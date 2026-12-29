@@ -1,6 +1,6 @@
 # The policy file
 
-What a project decides of its migrations is in one PHP file, `migrations.php`, at the project's root. It says where the migrations are, which servers they run on, how to connect, how long a statement waits for a lock, and which rules are off:
+What a project decides of its migrations is in one PHP file, `migrations.php`, at the project's root. It says where the migrations are, which servers they run on, how to connect, which environments are for development, how long a statement waits for a lock, and which rules are off:
 
 ```php
 use Rak200\Migrations\Connection;
@@ -13,7 +13,8 @@ return Policy::create()
         pdo: openMyDatabase(),
         environment: getenv('APP_ENV'),
         database: getenv('DATABASE_ID'),
-    ));
+    ))
+    ->development('local', 'ci');
 ```
 
 The file is tracked with the code, so a password never goes in it. The function of `connect()` says where to find one, such as an environment variable.
@@ -33,10 +34,13 @@ These write the policy. A second call of `history()`, `codeVersion()`, `lockTime
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
 | `history(string $name, bool $ownDatabase)` | where the [history](history.md#where-it-is) is, when not in the usual place |
 | `codeVersion(string\|false\|null $version)` | the version of the project's code, such as its commit, for the [history](history.md#what-it-holds). It can come from `getenv()` too, as in a [`Connection`](connection.md#connection) |
+| `development(string $environment, string ...$others)` | the environments that are for development. Every other one is production, where `migrate` [asks a person first](migrate.md#in-production). So one that is forgotten here costs a question, and no more |
 | `lockTimeout(string $limit)` | how long a statement [waits for a lock](runs.md#waiting-for-a-lock), such as `4s`, or `none`. Without it, 2 s |
 | `lockTimeoutIn(string $environment, string $limit)` | the same in one environment alone |
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
 | `turnOffIn(string $environment, Rule $rule, Rule ...$others)` | rules that are off in one environment alone |
+
+An environment is the one that the [connection](connection.md#connection) gives, written the same way: `CI` is not `ci`.
 
 Two enums of sql-builder, in `targets()`, say how a project uses MariaDB. The dialect of the application has to have the same:
 
@@ -63,6 +67,7 @@ $policy->codeVersion;             // the version of the project's code, or null
 $policy->connections();           // the names of the connections
 $policy->connection();            // calls the function of 'default'
 $policy->connection('test');      // or the one of another name
+$policy->isProduction('ci');      // whether an environment is production
 $policy->lockTimeoutFor('ci');    // the LockTimeout of an environment
 $policy->off('production');       // the rules that are off in an environment
 $policy->off();                   // the rules that are off in every one
@@ -83,8 +88,6 @@ Every rule is on until the file turns it off, and no option of a command does th
 ```php
 ->turnOffIn('ci', Rule::RightDatabase)
 ```
-
-The environment is the one that the connection gives, written the same way: `CI` is not `ci`.
 
 | Rule | What it asks | What turning it off allows |
 | --- | --- | --- |

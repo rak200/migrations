@@ -25,6 +25,8 @@ use Rak200\Utils\Str;
 
 use function array_keys;
 use function array_map;
+use function chdir;
+use function getcwd;
 
 /**
  * @internal
@@ -111,6 +113,21 @@ final class PolicyTest extends TestCase
         $this->assertSame([$path], self::paths(Policy::create()->folders($this->folder->path)));
     }
 
+    /** As one that starts an application can do. */
+    public function testItsFileCanGoToAnotherFolder(): void
+    {
+        $path = $this->folder->write('migrations/20261216143000_a.php');
+        $this->folder->write('migrations.php', "<?php\n\nchdir('migrations');\n\nreturn Rak200\\Migrations\\Policy::create()->targets(pgsql: '18')->folders('migrations');");
+        $current = (string) getcwd();
+        chdir($this->folder->path);
+
+        try {
+            $this->assertSame([$path], self::paths(Policy::load('migrations.php')));
+        } finally {
+            chdir($current);
+        }
+    }
+
     public function testItSaysHowMariaDbReadsASchemaAndKeepsAUuid(): void
     {
         $choices = static function (Policy $policy): array {
@@ -178,6 +195,17 @@ final class PolicyTest extends TestCase
         $this->assertSame([], $some->off('production'));
         $this->assertSame([], $some->off());
         $this->assertSame([Rule::RightDatabase], $some->turnOff(Rule::RightDatabase)->off('production'));
+    }
+
+    public function testEveryEnvironmentIsProductionButTheOnesForDevelopment(): void
+    {
+        $policy = Policy::create()->development('local', 'ci')->development('test');
+
+        foreach (['local' => false, 'ci' => false, 'test' => false, 'CI' => true, 'staging' => true, 'production' => true] as $environment => $is) {
+            $this->assertSame($is, $policy->isProduction($environment), $environment);
+        }
+
+        $this->assertTrue(Policy::create()->isProduction('local'));
     }
 
     public function testItConnectsByName(): void
