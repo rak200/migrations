@@ -108,7 +108,7 @@ final readonly class History
     public function doubt(array $files): ?string
     {
         if ($this->table->hasOlderTables()) {
-            return 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already.';
+            return 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already. baseline records that: --to= takes the version of the last one that it has, or none.';
         }
 
         // With none, it is the first run of a project beside another, such as the same one in a schema for each client.
@@ -125,7 +125,7 @@ final readonly class History
 
                     if ($file !== null && $attempt->isApplied() && $attempt->total > 0 && $attempt->recorded->compare($file) === null) {
                         return "The history {$this->table->name} has nothing, and {$other->name}, in the same database, says that " . Printable::name($file)
-                            . ' ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table.';
+                            . ' ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table. If it was not, baseline records which ones ran here: --to= takes the version of the last one, or none.';
                     }
                 }
             } catch (HistoryException|InvalidRecordException|PDOException) {
@@ -138,7 +138,7 @@ final readonly class History
     }
 
     /**
-     * Whether a migration makes a table and the database has none, so that it cannot have that migration.
+     * Whether one of some migrations makes a table and the database has none, so that it cannot have them all.
      * With one like that applied, {@see self::attempts()} would refuse the whole history.
      *
      * @internal
@@ -146,9 +146,9 @@ final readonly class History
      * @throws InvalidRecordException when what was recorded cannot be read
      * @throws PDOException           when the server refuses
      */
-    public function lacksTablesOf(RecordedMigration $recorded): bool
+    public function lacksTablesOf(RecordedMigration ...$recorded): bool
     {
-        return $this->table->isAlone() && self::makesTable($recorded);
+        return Iter::any($recorded, self::makesTable(...)) && $this->table->isAlone();
     }
 
     /** The number for a run that starts now, which is one more than that of the last. */

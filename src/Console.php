@@ -45,6 +45,7 @@ final readonly class Console
         'migrate' => [null, ['--connection' => '<name>', '--dry-run' => null, '--lock-timeout' => '<limit>', '--allow-out-of-order' => '<versions>', '-v' => null], 'Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.'],
         'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
         'resolve' => [null, ['--connection' => '<name>', '--applied' => '<version>', '--rolled-back' => '<version>', '-v' => null], 'Shows what ran of a migration that stopped halfway, and exits 1 when there is one. With --applied=, it records that the database has a migration, and with --rolled-back= that it does not. None of its SQL runs. In production, only a person at a terminal can say so.'],
+        'baseline' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '-v' => null], 'For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.'],
         'watch' => [null, ['--connection' => '<name>', '-v' => null], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
         'cancel' => [null, ['--connection' => '<name>', '-v' => null], 'Stops the run that is going on, and its statement on the server.'],
     ];
@@ -176,6 +177,7 @@ final readonly class Console
             'migrate' => $this->migrate($policy, $options, $folder === false ? null : $folder),
             'status' => $this->status($policy, self::database($policy, $options['--connection']), Arr::hasKey($options, '--check')),
             'resolve' => $this->resolve($program, $policy, $options, $typed),
+            'baseline' => $this->baseline($policy, $options),
             default => Arr::hasKey($options, self::BESIDE)
                 ? $this->beside($policy, $options['--connection'], $options[self::BESIDE])
                 : $this->reach($verb, $policy, self::database($policy, $options['--connection'])),
@@ -359,24 +361,57 @@ final readonly class Console
         // As in blog/20261218101500, where a module has it.
         $module = Str::contains($which, '/') ? Str::before($which, '/') : null;
         $version = self::taken(static fn (): Version => new Version(Str::after($which, '/')));
+
+        return $this->record($policy, $options, static fn (Resolver $resolver): ?Resolution => $resolver->plan($version, $isApplied, $module));
+    }
+
+    /**
+     * Records which migrations a database has that is older than them.
+     *
+     * @param array<string, string> $options
+     */
+    private function baseline(Policy $policy, array $options): ExitCode
+    {
+        $to = $options['--to'] ?? throw new InvalidCommandException('baseline needs --to=, with the version of the last migration that the database has, or none.');
+        $version = $to === 'none' ? null : self::taken(static fn (): Version => new Version($to));
+
+        return $this->record($policy, $options, static fn (Resolver $resolver): ?Baseline => $resolver->baseline($version));
+    }
+
+    /**
+     * Records what a person says of a database. In production, a person at a terminal says yes first.
+     *
+     * @param array<string, string>                         $options
+     * @param Closure(Resolver): (null|Baseline|Resolution) $plan    gives what there is to record, or null when the
+     *                                                               history says so already
+     */
+    private function record(Policy $policy, array $options, Closure $plan): ExitCode
+    {
         $database = self::database($policy, $options['--connection']);
         $resolver = new Resolver($database, $policy, $this->out, $this->inSeconds());
 
         ($this->out)("{$database->name}, {$database->environment}\n\n");
-        $resolution = self::taken(static fn (): ?Resolution => $resolver->plan($version, $isApplied, $module));
+        $shown = self::taken(static fn (): Baseline|Resolution|null => $plan($resolver));
 
-        if ($resolution === null) {
+        if ($shown === null) {
             ($this->out)("The history says that already, so there is nothing to record.\n");
 
             return ExitCode::Done;
         }
 
-        if ($policy->isProduction($database->environment) && !$this->isSaid($resolution, $policy, $database)) {
-            return ExitCode::Failed;
+        if ($policy->isProduction($database->environment)) {
+            if (!$this->isSaid($shown, $policy, $database)) {
+                return ExitCode::Failed;
+            }
+        } elseif ($shown instanceof Baseline) {
+            ($this->out)(self::lists($shown));
         }
 
-        $resolver->record($resolution);
-        ($this->out)('Recorded: the database ' . ($isApplied ? 'has ' : 'does not have ') . Printable::name($resolution->migration) . ". None of its SQL ran.\n");
+        $resolver->record($shown);
+        ($this->out)('Recorded: the database ' . match (true) {
+            $shown instanceof Baseline => self::share($shown) . '. None of their SQL ran.',
+            default => ($shown->isApplied ? 'has ' : 'does not have ') . Printable::name($shown->migration) . '. None of its SQL ran.',
+        } . "\n");
 
         return ExitCode::Done;
     }
@@ -420,7 +455,7 @@ final readonly class Console
     }
 
     /** Whether a person at a terminal says yes to what is going to be recorded in production. */
-    private function isSaid(Resolution $resolution, Policy $policy, Database $database): bool
+    private function isSaid(Baseline|Resolution $shown, Policy $policy, Database $database): bool
     {
         if ($this->read === null) {
             ($this->err)("The policy file does not say that {$database->environment} is for development, so a person has to say this at a terminal, and there is none here. Nothing was recorded.\n");
@@ -428,25 +463,70 @@ final readonly class Console
             return false;
         }
 
-        $file = $resolution->migration instanceof MigrationFile ? $resolution->migration : null;
-
-        ($this->err)($resolution->attempt?->isHalfway() === true
-            ? self::left($resolution->attempt, $file, new RunLock($database, $policy)->isOff)
-            : '-- ' . Printable::name($resolution->migration) . ($resolution->isApplied ? ' is not applied' : ' is applied') . ".\n\n"
-                . self::section('This is its SQL:', $resolution->recorded->statements()));
-
-        [$then, $what] = match (true) {
-            $resolution->isApplied => ['After this, no run applies it.', $file === null ? 'all of it' : 'all that its file gives now'],
-            $file !== null => ['After this, the next run applies all of it again, from the first statement.', 'nothing of it'],
-            default => ['It has no file here, so no run applies it again.', 'nothing of it'],
-        };
-        $isYes = $this->isYes("{$then} Record that {$database->name}, {$database->environment}, has {$what}?", $this->read);
+        $isYes = $this->isYes($shown instanceof Baseline
+            ? self::lists($shown) . "Record that {$database->name}, {$database->environment}, " . self::share($shown) . '?'
+            : self::question($shown, $database, new RunLock($database, $policy)->isOff), $this->read);
 
         if (!$isYes) {
             ($this->err)("Nobody said yes, so nothing was recorded.\n");
         }
 
         return $isYes;
+    }
+
+    /**
+     * What a person has to know of a migration, and what is going to be recorded of it.
+     *
+     * @param bool $isLockOff whether nothing tells if a run is at it still
+     */
+    private static function question(Resolution $resolution, Database $database, bool $isLockOff): string
+    {
+        $file = $resolution->migration instanceof MigrationFile ? $resolution->migration : null;
+
+        [$then, $what] = match (true) {
+            $resolution->isApplied => ['After this, no run applies it.', $file === null ? 'all of it' : 'all that its file gives now'],
+            $file !== null => ['After this, the next run applies all of it again, from the first statement.', 'nothing of it'],
+            default => ['It has no file here, so no run applies it again.', 'nothing of it'],
+        };
+
+        return ($resolution->attempt?->isHalfway() === true
+            ? self::left($resolution->attempt, $file, $isLockOff)
+            : '-- ' . Printable::name($resolution->migration) . ($resolution->isApplied ? ' is not applied' : ' is applied') . ".\n\n"
+                . self::section('This is its SQL:', $resolution->recorded->statements()))
+            . "{$then} Record that {$database->name}, {$database->environment}, has {$what}?";
+    }
+
+    /** The migrations that a database has, as a person says, and the ones that it does not have. */
+    private static function lists(Baseline $baseline): string
+    {
+        return self::named('The database has these, and no run applies them:', self::applied($baseline))
+            . self::named('The database does not have these, and the next run applies them:', $baseline->pending);
+    }
+
+    /** How many of all the migrations a database has, as a person says. */
+    private static function share(Baseline $baseline): string
+    {
+        $count = Arr::count(self::applied($baseline));
+
+        return "has {$count} of " . ($count + Arr::count($baseline->pending)) . ' migrations';
+    }
+
+    /** @return list<Attempt|MigrationFile> the migrations that a database has, as a person says */
+    private static function applied(Baseline $baseline): array
+    {
+        $applied = Arr::filter($baseline->resolutions, static fn (Resolution $resolution): bool => $resolution->isApplied);
+
+        return Arr::values(Arr::map($applied, static fn (Resolution $resolution): Attempt|MigrationFile => $resolution->migration));
+    }
+
+    /**
+     * The names of some migrations under a line, or nothing where there is none.
+     *
+     * @param list<Attempt|MigrationFile> $migrations
+     */
+    private static function named(string $title, array $migrations): string
+    {
+        return $migrations === [] ? '' : "{$title}\n\n" . Str::join(Arr::map($migrations, static fn (Attempt|MigrationFile $migration): string => '  ' . Printable::name($migration) . "\n")) . "\n";
     }
 
     /**
@@ -702,7 +782,9 @@ final readonly class Console
         $words = [$program, $verb, ...($operand === null ? [] : [$operand])];
 
         foreach ([...$options, '--config' => '<file>'] as $name => $value) {
-            $words[] = $value === null ? "[{$name}]" : "[{$name}={$value}]";
+            $word = $value === null ? $name : "{$name}={$value}";
+            // No other option has to be there.
+            $words[] = "{$verb} {$name}" === 'baseline --to' ? $word : "[{$word}]";
         }
 
         return Str::join($words, ' ');

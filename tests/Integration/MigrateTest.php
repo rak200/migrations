@@ -641,15 +641,6 @@ final class MigrateTest extends CommandTestCase
         return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT CONCAT(id, ': ', price) FROM plans ORDER BY id");
     }
 
-    /** @return list<mixed> every table of the database, the history included */
-    private function tables(): array
-    {
-        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND " . match ($this->engine()) {
-            Engine::MariaDB => 'table_schema = DATABASE()',
-            Engine::PostgreSQL => "table_schema NOT IN ('pg_catalog', 'information_schema')",
-        } . ' ORDER BY 1');
-    }
-
     /** @return array{list<mixed>, list<mixed>} the tables, and every attempt with its times */
     private function snapshot(): array
     {

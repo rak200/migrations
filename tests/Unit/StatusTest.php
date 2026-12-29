@@ -44,7 +44,7 @@ use function str_starts_with;
 #[CoversClass(Status::class)]
 final class StatusTest extends TestCase
 {
-    private const string OLDER_TABLES = 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already.';
+    private const string OLDER_TABLES = 'The database has tables, and no history of what made them, so nothing says which of these migrations it has already. baseline records that: --to= takes the version of the last one that it has, or none.';
 
     private TemporaryFolder $folder;
 
@@ -490,7 +490,7 @@ final class StatusTest extends TestCase
         $file = $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
         $recorded = self::recorded($file);
         [$database, $policy] = $this->database([
-            'SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN (\'BASE TABLE\', \'SYSTEM VERSIONED\') AND table_schema = ?)' => 0,
+            'SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN (\'BASE TABLE\', \'SYSTEM VERSIONED\') AND table_schema = ? AND NOT (' => 0,
             'SELECT EXISTS' => 1,
             'SELECT table_schema AS place' => [['place' => 'app', 'name' => 'old_history']],
             'SELECT h.*' => [self::row(['version' => '20260101000000', 'name' => 'a', 'checksum' => $recorded->checksum, 'file_checksum' => $recorded->fileChecksum, 'sql' => $recorded->sql])],

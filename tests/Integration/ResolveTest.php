@@ -67,7 +67,7 @@ final class ResolveTest extends CommandTestCase
 
         $this->assertStringContainsString("applied  YYYY-MM-DD HH:MM UTC  20260101000001_change (recorded by resolve)\n", $this->type('status')[1]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
-        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 up done 0/3', 'next 3 up done 1/1'], $this->rows());
+        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 up done 0/3', 'next 3 up done 1/1'], $this->attempts());
         $this->assertSame([[1], ExitCode::Done], [self::values($person, 'SELECT id FROM notes'), $this->type('status --check')[0]]);
         $this->assertSame([ExitCode::Done, "-- SERVER/migrations_app, test\n\n-- Nothing stopped halfway.\n", ''], $this->type('resolve'));
     }
@@ -83,7 +83,7 @@ final class ResolveTest extends CommandTestCase
 
         $this->assertStringContainsString("pending  YYYY-MM-DD HH:MM UTC  20260101000001_change (undone, recorded by resolve)\n", $this->type('status')[1]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
-        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 3/3', 'next 3 up done 1/1'], $this->rows());
+        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 3/3', 'next 3 up done 1/1'], $this->attempts());
         $this->assertSame([[1], ExitCode::Done], [self::values($person, 'SELECT id FROM notes'), $this->type('status --check')[0]]);
     }
 
@@ -188,7 +188,7 @@ final class ResolveTest extends CommandTestCase
         $this->assertSame(ExitCode::Done, $this->say(self::APPLIED)[0]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
 
-        $this->assertSame(['plans 1 up done 1/1', 'index 2 up failed 0/1', 'index 3 up done 0/1', 'next 4 up done 1/1'], $this->rows());
+        $this->assertSame(['plans 1 up done 1/1', 'index 2 up failed 0/1', 'index 3 up done 0/1', 'next 4 up done 1/1'], $this->attempts());
         $this->assertSame(ExitCode::Done, $this->type('status --check')[0]);
     }
 
@@ -208,7 +208,7 @@ final class ResolveTest extends CommandTestCase
         $this->assertSame(ExitCode::Pending, $this->type('status --check')[0]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
 
-        $this->assertSame(['plans 1 up done 1/1', 'name 1 up done 1/1', 'name 1 down done 0/1', 'name 2 up done 1/1'], $this->rows());
+        $this->assertSame(['plans 1 up done 1/1', 'name 1 up done 1/1', 'name 1 down done 0/1', 'name 2 up done 1/1'], $this->attempts());
         $this->assertSame([], self::values($person, 'SELECT name FROM plans'), 'The column is there.');
     }
 
@@ -256,7 +256,7 @@ final class ResolveTest extends CommandTestCase
     public function testInProductionAPersonAtATerminalSaysIt(Engine $engine): void
     {
         $this->halfway($engine);
-        $before = $this->rows();
+        $before = $this->attempts();
         $error = $engine === Engine::MariaDB ? '1060' : '42701';
         $question = <<<TEXT
             SERVER/migrations_app, test
@@ -279,10 +279,10 @@ final class ResolveTest extends CommandTestCase
         $this->assertSame([ExitCode::Failed, "The policy file does not say that test is for development, so a person has to say this at a terminal, and there is none here. Nothing was recorded.\n"], [$code, $err]);
         // What is typed is there too, as the terminal shows it.
         $this->assertSame([1, "{$question} no\n\nNobody said yes, so nothing was recorded.\n"], $this->answer('resolve ' . self::ROLLED_BACK, 'no'));
-        $this->assertSame($before, $this->rows());
+        $this->assertSame($before, $this->attempts());
 
         $this->assertSame([0, "{$question} yes\n\nRecorded: the database does not have 20260101000001_change. None of its SQL ran.\n"], $this->answer('resolve ' . self::ROLLED_BACK, 'yes'));
-        $this->assertSame([...$before, 'change 2 down done 0/3'], $this->rows());
+        $this->assertSame([...$before, 'change 2 down done 0/3'], $this->attempts());
     }
 
     /** What another person says while one reads the question. */
@@ -299,10 +299,10 @@ final class ResolveTest extends CommandTestCase
         [$code, $out, $err] = $meanwhile(self::ROLLED_BACK);
         $this->assertSame([ExitCode::Failed, "SERVER/migrations_app, test\n\n"], [$code, $out]);
         $this->assertStringContainsString('What was shown is not so any more, so nothing was recorded.', $err);
-        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3'], $this->rows('change'));
+        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3'], $this->attempts('change'));
 
         $this->assertSame(ExitCode::Done, $meanwhile(self::APPLIED)[0]);
-        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 0/3'], $this->rows('change'), 'Once, though two people said so.');
+        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 0/3'], $this->attempts('change'), 'Once, though two people said so.');
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0], 'The lock is free.');
     }
 
@@ -311,7 +311,7 @@ final class ResolveTest extends CommandTestCase
     public function testWhatCannotBeWrittenIsNotRecorded(Engine $engine): void
     {
         $person = $this->halfway($engine);
-        $before = $this->rows();
+        $before = $this->attempts();
         $refuse = match ($engine) {
             Engine::MariaDB => ["CREATE TRIGGER refuse BEFORE UPDATE ON migrations_history FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Refused.'"],
             Engine::PostgreSQL => [
@@ -326,7 +326,7 @@ final class ResolveTest extends CommandTestCase
 
         [$code, $out, $err] = $this->say(self::APPLIED);
 
-        $this->assertSame([ExitCode::Failed, "SERVER/migrations_app, test\n\n", $before], [$code, $out, $this->rows()]);
+        $this->assertSame([ExitCode::Failed, "SERVER/migrations_app, test\n\n", $before], [$code, $out, $this->attempts()]);
         $this->assertStringContainsString('Refused.', $err);
     }
 
@@ -335,11 +335,11 @@ final class ResolveTest extends CommandTestCase
     {
         $this->halfway($engine);
         $engine === Engine::MariaDB || $this->administrator($engine, self::DATABASE)->exec('GRANT USAGE ON SCHEMA migrations TO ' . self::OTHER . '; GRANT SELECT ON migrations.history TO ' . self::OTHER);
-        $before = $this->rows();
+        $before = $this->attempts();
 
         $this->assertSame($this->type('resolve'), $this->type('resolve', self::OTHER));
         $this->assertSame(ExitCode::Failed, $this->type('resolve ' . self::APPLIED, self::OTHER, "->development('test')")[0]);
-        $this->assertSame($before, $this->rows());
+        $this->assertSame($before, $this->attempts());
     }
 
     /** A migration that stopped at its second statement of three, with one more after it. Gives a connection for a person. */
@@ -376,20 +376,5 @@ final class ResolveTest extends CommandTestCase
     private function say(string $typed): array
     {
         return $this->type("resolve {$typed}", calls: "->development('test')");
-    }
-
-    /** @return list<mixed> each attempt: the name, the run, the direction, the state, and how many statements ran */
-    private function rows(string $name = '%'): array
-    {
-        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT CONCAT(name, ' ', batch, ' ', direction, ' ', state, ' ', statements_done, '/', statements_total) FROM {$this->history()} WHERE name LIKE '{$name}' ORDER BY id");
-    }
-
-    /** @return list<mixed> every table of the database, the history included */
-    private function tables(): array
-    {
-        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND " . match ($this->engine()) {
-            Engine::MariaDB => 'table_schema = DATABASE()',
-            Engine::PostgreSQL => "table_schema NOT IN ('pg_catalog', 'information_schema')",
-        } . ' ORDER BY 1');
     }
 }

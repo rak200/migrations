@@ -148,7 +148,7 @@ final readonly class HistoryTable
     }
 
     /**
-     * Whether it is there. It is not until something is applied.
+     * Whether it is there. It is not until a command writes in it.
      *
      * @throws HistoryException when a newer release made it, or it is a table of something else
      * @throws PDOException     when the server refuses, such as to a user with no right to it
@@ -221,6 +221,9 @@ final readonly class HistoryTable
     /**
      * Whether the database has tables that no history tells of, which can be older than the migrations. With
      * the history of another project there, they can be of that one, and nothing says which are not.
+     *
+     * This one tells of nothing either: who asks has read that it is not there, or has no row, as in a dump of
+     * the schema alone.
      */
     public function hasOlderTables(): bool
     {
@@ -230,15 +233,23 @@ final readonly class HistoryTable
         return (bool) $this->database->run(...match ($this->database->target->engine) {
             // Of this database alone, even where a schema is one: the others can be of other applications.
             Engine::MariaDB => [
-                'SELECT EXISTS (SELECT 1 FROM ' . self::MARIADB_TABLES . ' AND table_schema = ?) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ?)',
+                'SELECT EXISTS (SELECT 1 FROM ' . self::MARIADB_TABLES . ' AND table_schema = ? AND NOT (table_schema = ? AND table_name = ?)) AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema IN (?, ?) AND table_comment LIKE ? AND NOT (table_schema = ? AND table_name = ?))',
                 $application,
+                $this->schema,
+                $this->table,
                 $application,
                 "{$application}_migrations",
                 $ours,
+                $this->schema,
+                $this->table,
             ],
             Engine::PostgreSQL => [
-                'SELECT EXISTS (SELECT 1 FROM ' . self::POSTGRESQL_TABLES . ") AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'r' AND obj_description(oid, 'pg_class') LIKE ?)",
+                'SELECT EXISTS (SELECT 1 FROM ' . self::POSTGRESQL_TABLES . " AND NOT (n.nspname = ? AND c.relname = ?)) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND obj_description(c.oid, 'pg_class') LIKE ? AND NOT (n.nspname = ? AND c.relname = ?))",
+                $this->schema,
+                $this->table,
                 $ours,
+                $this->schema,
+                $this->table,
             ],
         })->fetchColumn();
     }

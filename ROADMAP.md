@@ -4,7 +4,6 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 ## 0.1.0 — the core
 
-- #15 — `resolve` and `baseline`
 - #16 — `down`, with the SQL recorded when the migration was applied
 - #17 — accept once a difference that comes from sql-builder alone
 

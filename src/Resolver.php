@@ -17,10 +17,12 @@ use Rak200\Utils\Arr;
 use Rak200\Utils\Str;
 
 /**
- * Records what a person says of a migration: that a database has it, or that it does not.
+ * Records what a person says of a migration: that a database has it, or that it does not. That settles one
+ * that stopped halfway, and one that was applied or undone by hand.
  *
- * That settles one that stopped halfway, and one that was applied or undone by hand. It runs no SQL of
- * the migration and does not look at what it changes, so what the person says has to be so.
+ * For a database that is older than its migrations, it records which ones it has.
+ *
+ * It runs no SQL of a migration and does not look at what it changes, so what the person says has to be so.
  *
  * @author rak200 <rak.ricardo@windowslive.com>
  */
@@ -71,19 +73,42 @@ final readonly class Resolver
      */
     public function plan(Version $version, bool $isApplied, ?string $module = null): ?Resolution
     {
-        if ($this->lock->holder() !== null) {
-            throw $this->lock->busy(self::NOTHING);
-        }
+        $this->refuseRun();
 
         return $this->find($version, $isApplied, $module);
     }
 
     /**
-     * Records what {@see self::plan()} gave, as one attempt more, in which nothing ran.
+     * What it would record of a database that is older than its migrations: that it has every one up to a
+     * version, in any module, and none of the later ones. Null when the history says that already.
+     *
+     * Nothing is written.
+     *
+     * @param null|Version $to the version of the last one that the database has, or null when it has none
+     *
+     * @throws BusyException             while a run is going on
+     * @throws HistoryException          when the history cannot be read, or is not of this database
+     * @throws InvalidArgumentException  when no file has that version, or there is none at all
+     * @throws InvalidMigrationException when one of those files cannot be rendered, or the folders or the
+     *                                   names of the files are not what they have to be
+     * @throws InvalidRecordException    when what was recorded of one that ran cannot be read
+     * @throws RefusedException          when the history says of one that the database has it, or that it
+     *                                   stopped halfway, or when the database lacks what they make
+     */
+    public function baseline(?Version $to): ?Baseline
+    {
+        $this->refuseRun();
+
+        return $this->upTo($to);
+    }
+
+    /**
+     * Records what {@see self::plan()} or {@see self::baseline()} gave, as one attempt more of each
+     * migration, in which nothing ran.
      *
      * It writes nothing when the history says the same by then.
      *
-     * @param Resolution $shown what a person saw, and said yes to
+     * @param Baseline|Resolution $shown what a person saw, and said yes to
      *
      * @throws BusyException             while a run is going on
      * @throws ChangedPlanException      when that is not how it is any more
@@ -94,26 +119,35 @@ final readonly class Resolver
      * @throws PDOException              when the server refuses. Nothing was recorded then
      * @throws RefusedException          as in {@see self::plan()}
      */
-    public function record(Resolution $shown): void
+    public function record(Baseline|Resolution $shown): void
     {
         $this->lock->take(self::NOTHING);
 
         try {
             // Again, since a person can have read it for minutes.
-            $now = $this->find($shown->migration->version, $shown->isApplied, $shown->migration->module);
+            $now = $shown instanceof Baseline
+                ? $this->upTo($shown->to)
+                : $this->find($shown->migration->version, $shown->isApplied, $shown->migration->module);
 
             if ($now === null) {
                 return;
             }
 
             if (self::outline($now) !== self::outline($shown)) {
-                throw new ChangedPlanException('What was shown is not so any more, so ' . self::NOTHING . '. Someone else settled it, a run was at it, or its file changed.');
+                throw new ChangedPlanException('What was shown is not so any more, so ' . self::NOTHING . '. Someone else settled it, a run was at it, or a file changed.');
             }
 
             $this->history->create();
             $this->retries->transaction(fn () => $this->write($now));
         } finally {
             $this->lock->release();
+        }
+    }
+
+    private function refuseRun(): void
+    {
+        if ($this->lock->holder() !== null) {
+            throw $this->lock->busy(self::NOTHING);
         }
     }
 
@@ -128,10 +162,9 @@ final readonly class Resolver
             throw new RefusedException($doubt);
         }
 
-        $key = static fn (Attempt|MigrationFile $migration): string => "{$migration->version}/{$migration->module}";
         $is = static fn (Attempt|MigrationFile $migration): bool => $migration->version->value === $version->value && ($module === null || $migration->module === $module);
-        $attempts = Arr::keyBy(Arr::filter($attempts, $is), $key);
-        $found = [...$attempts, ...Arr::keyBy(Arr::filter($files, $is), $key)];
+        $attempts = Arr::keyBy(Arr::filter($attempts, $is), self::key(...));
+        $found = [...$attempts, ...Arr::keyBy(Arr::filter($files, $is), self::key(...))];
 
         // First the one of no module, which nothing else would name.
         $migration = $found["{$version}/"] ?? match (Arr::count($found)) {
@@ -141,22 +174,17 @@ final readonly class Resolver
                 "More than one migration has the version {$version}. Say the module too: " . Str::join(Arr::map($found, Printable::id(...)), ' or ') . '.'
             ),
         };
-        $attempt = $attempts[$key($migration)] ?? null;
+        $attempt = $attempts[self::key($migration)] ?? null;
 
-        return $isApplied ? $this->applied($migration, $attempt) : self::undone($migration, $attempt);
-    }
+        if (!$isApplied) {
+            return $attempt === null || !self::isThere($attempt) ? null : new Resolution($migration, $attempt, false, $attempt->recorded);
+        }
 
-    /** One that the database has, or null when the history says so. */
-    private function applied(Attempt|MigrationFile $migration, ?Attempt $attempt): ?Resolution
-    {
         if ($attempt?->isApplied() === true) {
             return null;
         }
 
-        // What the file gives now, or the next run would find another SQL than what ran, and stop.
-        $recorded = $migration instanceof Attempt
-            ? $migration->recorded
-            : RecordedMigration::fromPlan(new PlannedMigration($migration, $this->database->target));
+        $recorded = $this->recorded($migration);
 
         if ($this->history->lacksTablesOf($recorded)) {
             throw new RefusedException(Printable::name($migration) . " makes a table, and the database {$this->database->name} has none. So it does not have all of it.");
@@ -165,46 +193,97 @@ final readonly class Resolver
         return new Resolution($migration, $attempt, true, $recorded);
     }
 
-    /** One that the database does not have, or null when the history says so. */
-    private static function undone(Attempt|MigrationFile $migration, ?Attempt $attempt): ?Resolution
+    private function upTo(?Version $to): ?Baseline
     {
-        return $attempt === null || !$attempt->isApplied() && !$attempt->isHalfway()
-            ? null
-            : new Resolution($migration, $attempt, false, $attempt->recorded);
+        $files = $this->policy->folders->migrations();
+        $attempts = Arr::keyBy($this->history->attempts(), self::key(...));
+        [$older, $pending] = Arr::partition($files, static fn (MigrationFile $file): bool => $to !== null && $file->version->value <= $to->value);
+
+        // One typed wrong can be later than all of them, and then each would be recorded.
+        if ($files === [] || $to !== null && Arr::lastOrNull($older)?->version->value !== $to->value) {
+            throw new InvalidArgumentException('There is no migration ' . ($to === null ? '' : "{$to} ") . 'in the folders.');
+        }
+
+        $known = Arr::lastOrNull(Arr::filter($attempts, self::isThere(...)));
+        $new = $to === null ? $files : Arr::values(Arr::filter($older, static fn (MigrationFile $file): bool => ($attempts[self::key($file)] ?? null)?->isApplied() !== true));
+
+        // Any row says that it has none, such as that of one that failed. Only a history without one says nothing.
+        if ($new === [] || $to === null && $known === null && $attempts !== []) {
+            return null;
+        }
+
+        if ($known !== null) {
+            throw new RefusedException($known->isApplied()
+                ? 'The history says already that the database has ' . Printable::name($known) . ', and baseline is only for one that says nothing. resolve takes each migration by itself, with --applied= or --rolled-back=.'
+                : Printable::name($known) . ' stopped halfway, so resolve has to settle it first.');
+        }
+
+        $resolutions = Arr::map($new, fn (MigrationFile $file): Resolution => new Resolution($file, $attempts[self::key($file)] ?? null, $to !== null, $this->recorded($file)));
+
+        if ($to !== null && $this->history->lacksTablesOf(...Arr::map($resolutions, static fn (Resolution $resolution): RecordedMigration => $resolution->recorded))) {
+            throw new RefusedException("The migrations up to {$to} make a table, and the database {$this->database->name} has none. So it does not have all of them.");
+        }
+
+        return new Baseline($to, $resolutions, $pending);
     }
 
-    /** Adds the attempt. In a transaction, nobody sees it before it ended. */
-    private function write(Resolution $resolution): void
+    /** What its file gives now, or the next run would find another SQL than what ran, and stop. */
+    private function recorded(Attempt|MigrationFile $migration): RecordedMigration
     {
-        $attempt = $resolution->attempt;
+        return $migration instanceof Attempt
+            ? $migration->recorded
+            : RecordedMigration::fromPlan(new PlannedMigration($migration, $this->database->target));
+    }
 
-        $id = $this->history->start(
-            $resolution->migration,
-            $resolution->isApplied ? Direction::Up : Direction::Down,
-            // The run that it was part of, so that it stays in its place among the others.
-            $attempt !== null && ($attempt->isApplied() || $attempt->isHalfway()) ? $attempt->batch : $this->history->nextBatch(),
-            $resolution->recorded,
-            // What undoes it goes with the SQL that it was recorded with.
-            $resolution->recorded === $attempt?->recorded ? $attempt->downSql : null,
-            [Attempt::RESOLVED]
-        );
+    /** Adds the attempts. In a transaction, nobody sees one before all of them ended. */
+    private function write(Baseline|Resolution $now): void
+    {
+        [$resolutions, $flag] = $now instanceof Baseline ? [$now->resolutions, Attempt::BASELINED] : [[$now], Attempt::RESOLVED];
+        $next = $this->history->nextBatch();
 
-        $this->history->finish($id, 0, 0);
+        foreach ($resolutions as $resolution) {
+            $attempt = $resolution->attempt;
+
+            $id = $this->history->start(
+                $resolution->migration,
+                $resolution->isApplied ? Direction::Up : Direction::Down,
+                // The run that it was part of, so that it stays in its place among the others.
+                $attempt !== null && self::isThere($attempt) ? $attempt->batch : $next,
+                $resolution->recorded,
+                // What undoes it goes with the SQL that it was recorded with.
+                $resolution->recorded === $attempt?->recorded ? $attempt->downSql : null,
+                [$flag]
+            );
+
+            $this->history->finish($id, 0, 0);
+        }
     }
 
     /**
      * What tells that something is still as it was shown.
      *
-     * @return list<null|int|State|string>
+     * @return list<mixed>
      */
-    private static function outline(Resolution $resolution): array
+    private static function outline(Baseline|Resolution $shown): array
     {
-        return [
-            Printable::name($resolution->migration),
-            $resolution->recorded->checksum,
-            $resolution->attempt?->id,
-            $resolution->attempt?->state,
-            $resolution->attempt?->done,
+        return $shown instanceof Baseline ? Arr::map($shown->resolutions, self::outline(...)) : [
+            Printable::name($shown->migration),
+            $shown->recorded->checksum,
+            $shown->attempt?->id,
+            $shown->attempt?->state,
+            $shown->attempt?->done,
         ];
+    }
+
+    /** What tells a migration from the others. */
+    private static function key(Attempt|MigrationFile $migration): string
+    {
+        return "{$migration->version}/{$migration->module}";
+    }
+
+    /** Whether the history says that the database has a migration, or can have a part of it. */
+    private static function isThere(Attempt $attempt): bool
+    {
+        return $attempt->isApplied() || $attempt->isHalfway();
     }
 }

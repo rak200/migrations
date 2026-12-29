@@ -1,6 +1,6 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last five use a database:
+`vendor/bin/migrations` takes a verb. Only the last six use a database:
 
 | Verb | What it does |
 | --- | --- |
@@ -10,6 +10,7 @@
 | [`migrate`](#migrate) | applies the migrations that are pending |
 | [`status`](#status) | says which migrations a database has, and which are pending |
 | [`resolve`](#resolve) | shows what ran of a migration that stopped halfway, and records what a person says of it |
+| [`baseline`](#baseline) | records which migrations a database has already, when it is older than them |
 | [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
 | [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
@@ -91,6 +92,16 @@ Alone, it shows what ran of a migration that stopped halfway, what failed and wh
 
 `--connection=` and `-v` are as in [`status`](#status).
 
+## `baseline`
+
+```
+vendor/bin/migrations baseline --connection=production --to=20261217090000
+```
+
+For a database whose tables are older than the migrations. It records that the database has each migration up to a version, or none of them with `--to=none`. It lists them first, and runs nothing. [Which version to say](baseline.md#which-version-to-say), and how a project starts on such a database, is on a page of its own.
+
+`--to=` has to be there. `--connection=` and `-v` are as in [`status`](#status).
+
 ## `watch` and `cancel`
 
 ```
@@ -127,7 +138,7 @@ What the verbs do is in classes, for a project that already has a console:
 | [`Runner`](migrate.md#runner) | applies what is pending |
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
-| [`Resolver`](resolve.md#resolver) | records that a database has a migration, or that it does not |
+| [`Resolver`](resolve.md#resolver) | records that a database has a migration, or that it does not, and [which ones an older database has](baseline.md#resolverbaseline) |
 | `Console` | runs the whole command, with `run()` |
 
 `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
@@ -149,7 +160,7 @@ exit($console->run(['bin/app', 'lint'])->value);
 | --- | --- |
 | `Closure $out` | writes what a verb gives |
 | `Closure $err` | writes what went wrong, and a question |
-| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then, in production, `migrate` [asks nobody](migrate.md#in-production), and `resolve` [records nothing](resolve.md#in-production) |
+| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then, in production, `migrate` [asks nobody](migrate.md#in-production), and `resolve` and `baseline` [record nothing](resolve.md#in-production) |
 | `array $command` | what starts this same console in another process, so that `migrate` has [a `watch` beside it](runs.md#what-a-run-waits-for). A verb and its options go after it. Without it there is none |
 | `?Closure $pause` | for a test, takes the place of `usleep()` |
 

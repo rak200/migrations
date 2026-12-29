@@ -52,6 +52,10 @@ final class MigrationStatusTest extends TestCase
 
         yield 'a person said that it does not' => ['pending  2026-12-26 14:18 UTC  blog/20260101000000_a (undone, recorded by resolve)', Standing::Pending, self::ran(State::Done, Direction::Down, flags: ['resolve'])];
 
+        yield 'a person said that the database is older' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a (recorded by baseline)', Standing::Applied, self::ran(State::Done, flags: ['NoDrop off', 'baseline'])];
+
+        yield 'a person said that the older database never had it' => ['pending  2026-12-26 14:18 UTC  blog/20260101000000_a (recorded by baseline)', Standing::Pending, self::ran(State::Done, Direction::Down, flags: ['baseline'])];
+
         yield 'a run that was given something' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Applied, self::ran(State::Done, flags: ['NoDrop off'])];
     }
 

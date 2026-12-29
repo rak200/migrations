@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Attempt;
+use Rak200\Migrations\Baseline;
 use Rak200\Migrations\Connection;
 use Rak200\Migrations\Database;
 use Rak200\Migrations\Exception\BusyException;
@@ -31,6 +32,7 @@ use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
 use Rak200\Migrations\Version;
 use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 
+use function array_map;
 use function preg_match;
 use function rename;
 use function str_replace;
@@ -45,6 +47,7 @@ use function unlink;
  *
  * @phpstan-import-type Answer from FakePdo
  */
+#[CoversClass(Baseline::class)]
 #[CoversClass(Resolution::class)]
 #[CoversClass(Resolver::class)]
 final class ResolverTest extends TestCase
@@ -54,8 +57,11 @@ final class ResolverTest extends TestCase
     /** A run of another session, as MariaDB shows it. */
     private const array HOLDER = [['session' => 61, 'user' => 'deployer', 'host' => null, 'shown' => 1, 'sql' => null, 'statement' => null, 'seconds' => '0', 'waits' => 0]];
 
-    /** What it writes, with the lock. */
-    private const array RECORDED = ['lock', 'BEGIN', 'start', 'finish done 0 0', 'COMMIT', 'release'];
+    /** What it writes of a migration. */
+    private const array ADDED = ['start', 'finish done 0 0'];
+
+    /** The same for one alone, with the lock. */
+    private const array RECORDED = ['lock', 'BEGIN', ...self::ADDED, 'COMMIT', 'release'];
 
     private TemporaryFolder $folder;
 
@@ -102,7 +108,7 @@ final class ResolverTest extends TestCase
 
         $this->assertSame([self::RECORDED, ''], [$this->ran(), $this->said]);
         $this->assertSame(
-            [null, self::VERSION, 'a', $row[0], $row[1], $recorded[$row[2]]->checksum, $recorded[$row[2]]->sql, $row[3], '["RightDatabase off","resolve"]'],
+            [[null, self::VERSION, 'a', $row[0], $row[1], $recorded[$row[2]]->checksum, $recorded[$row[2]]->sql, $row[3], '["RightDatabase off","resolve"]']],
             $this->written()
         );
     }
@@ -188,7 +194,7 @@ final class ResolverTest extends TestCase
             $resolver->record($shown);
             $this->fail('It was recorded.');
         } catch (ChangedPlanException $error) {
-            $this->assertSame('What was shown is not so any more, so nothing was recorded. Someone else settled it, a run was at it, or its file changed.', $error->getMessage());
+            $this->assertSame('What was shown is not so any more, so nothing was recorded. Someone else settled it, a run was at it, or a file changed.', $error->getMessage());
             $this->assertSame(['lock', 'release'], $this->ran());
         }
     }
@@ -268,7 +274,7 @@ final class ResolverTest extends TestCase
     {
         $this->file('now');
 
-        $this->expectExceptionObject(new RefusedException('The database has tables, and no history of what made them, so nothing says which of these migrations it has already.'));
+        $this->expectExceptionObject(new RefusedException('The database has tables, and no history of what made them, so nothing says which of these migrations it has already. baseline records that: --to= takes the version of the last one that it has, or none.'));
 
         $this->resolver([], ['SELECT table_comment' => false, 'SELECT EXISTS' => 1])->plan(new Version(self::VERSION), $isApplied);
     }
@@ -356,6 +362,227 @@ final class ResolverTest extends TestCase
         }
     }
 
+    public function testAnOlderDatabaseHasEachOneUpToAVersion(): void
+    {
+        $files = [$this->add('20260101000000'), $this->add('20260102000000', 'blog'), $this->add('20260102000000', 'shop'), $this->add('20260103000000', 'blog')];
+        // It was tried before a person knew that the database is older.
+        $failed = self::row(self::recorded($this->file('then', 'wiki')), ['state' => 'failed']);
+        unlink("{$this->folder->path}/modules/wiki/" . self::VERSION . '_a.php');
+        $resolver = $this->resolver(static fn (): array => [$failed]);
+
+        $baseline = $resolver->baseline($to = new Version('20260102000000'));
+
+        $this->assertInstanceOf(Baseline::class, $baseline);
+        $this->assertSame($to, $baseline->to);
+        $this->assertEquals([$files[0], $files[1], $files[2]], array_map(static fn (Resolution $resolution): Attempt|MigrationFile => $resolution->migration, $baseline->resolutions));
+        $this->assertSame([5, null, null], array_map(static fn (Resolution $resolution): ?int => $resolution->attempt?->id, $baseline->resolutions));
+        $this->assertEquals([$files[3]], $baseline->pending);
+        $this->assertSame([], $this->ran(), 'It writes nothing before a person says yes.');
+
+        $resolver->record($baseline);
+
+        $this->assertSame([['lock', 'BEGIN', ...self::ADDED, ...self::ADDED, ...self::ADDED, 'COMMIT', 'release'], ''], [$this->ran(), $this->said]);
+        $this->assertSame(array_map(static fn (MigrationFile $file): array => [
+            $file->module, $file->version->value, 'a', 'up', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]',
+        ], [$files[0], $files[1], $files[2]]), $this->written());
+    }
+
+    /** With nothing in the history, `migrate` would have the same doubt again. */
+    public function testThatAnOlderDatabaseHasNoneIsSaidOfEachOne(): void
+    {
+        $files = [$this->add('20260101000000'), $this->add('20260102000000', 'blog', "yield new RawSql('CREATE TABLE plans (id INT)');")];
+        $resolver = $this->resolver(static fn (): array => [], ['SELECT table_comment' => false, 'SELECT EXISTS' => 0]);
+
+        $baseline = self::found($resolver->baseline(null));
+
+        $none = array_map(static fn (MigrationFile $file): Resolution => new Resolution($file, null, false, self::recorded($file)), $files);
+        $this->assertEquals(new Baseline(null, $none, $files), $baseline);
+        $this->assertSame([], $this->ran());
+
+        $resolver->record($baseline);
+
+        $this->assertSame(['lock', 'create', 'BEGIN', ...self::ADDED, ...self::ADDED, 'COMMIT', 'release'], $this->ran());
+        $this->assertSame(array_map(static fn (MigrationFile $file): array => [
+            $file->module, $file->version->value, 'a', 'down', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]',
+        ], $files), $this->written());
+    }
+
+    /**
+     * @param null|string                       $to   the last version of the two that it has, or null for none
+     * @param array<int, array<string, string>> $last what the last attempt was of the first migration, of the second and so on
+     */
+    #[DataProvider('saidAlready')]
+    public function testABaselineThatTheHistorySaysAlreadyIsNotRecordedAgain(?string $to, array $last): void
+    {
+        $this->add('20260101000000');
+        $this->add('20260102000000');
+
+        $this->assertNull($this->older($last)->baseline($to === null ? null : new Version($to)));
+        $this->assertSame([], $this->ran());
+    }
+
+    /** @return iterable<string, array{null|string, array<int, array<string, string>>}> */
+    public static function saidAlready(): iterable
+    {
+        yield 'it has the one' => ['20260101000000', [1 => []]];
+
+        yield 'it has both' => ['20260102000000', [1 => [], 2 => []]];
+
+        yield 'one was not undone' => ['20260102000000', [1 => ['direction' => 'down', 'state' => 'failed'], 2 => []]];
+
+        yield 'a later one ran since' => ['20260101000000', [1 => [], 2 => []]];
+
+        yield 'a later one stopped halfway since' => ['20260101000000', [1 => [], 2 => ['state' => 'stopped']]];
+
+        yield 'one failed, and left nothing' => [null, [1 => ['state' => 'failed']]];
+
+        yield 'one was undone' => [null, [1 => ['direction' => 'down']]];
+    }
+
+    /** @param array<int, array<string, string>> $last as above */
+    #[DataProvider('tooLate')]
+    public function testABaselineIsOnlyForAHistoryThatSaysNothing(?string $to, array $last, string $message): void
+    {
+        $this->add('20260101000000');
+        $this->add('20260102000000');
+
+        $this->expectExceptionObject(new RefusedException($message));
+
+        $this->older($last)->baseline($to === null ? null : new Version($to));
+    }
+
+    /** @return iterable<string, array{null|string, array<int, array<string, string>>, string}> */
+    public static function tooLate(): iterable
+    {
+        $has = static fn (string $name): string => "The history says already that the database has {$name}, and baseline is only for one that says nothing. resolve takes each migration by itself, with --applied= or --rolled-back=.";
+        $stopped = static fn (string $name): string => "{$name} stopped halfway, so resolve has to settle it first.";
+
+        yield 'it has one more' => ['20260102000000', [1 => []], $has('20260101000000_a')];
+
+        yield 'it has one' => [null, [1 => []], $has('20260101000000_a')];
+
+        yield 'it has two' => [null, [2 => [], 1 => []], $has('20260102000000_a')];
+
+        yield 'it has one that failed to go' => [null, [1 => ['direction' => 'down', 'state' => 'failed']], $has('20260101000000_a')];
+
+        yield 'it has one with no file' => ['20260102000000', [3 => []], $has('20260103000000_a')];
+
+        yield 'one stopped' => ['20260102000000', [1 => ['state' => 'stopped']], $stopped('20260101000000_a')];
+
+        yield 'one was cut short' => [null, [1 => ['state' => 'running']], $stopped('20260101000000_a')];
+
+        yield 'one was not undone as a whole' => ['20260101000000', [1 => ['direction' => 'down', 'state' => 'stopped']], $stopped('20260101000000_a')];
+    }
+
+    #[TestWith(['20260101000001'])]
+    #[TestWith(['20250101000000'])]
+    #[TestWith(['20360101000000'])]
+    #[TestWith(['20260103000000'])]
+    public function testABaselineEndsAtAMigrationThatHasAFile(string $to): void
+    {
+        $this->add('20260101000000');
+        $this->add('20260102000000');
+
+        $this->expectExceptionObject(new InvalidArgumentException("There is no migration {$to} in the folders."));
+
+        $this->older([3 => ['state' => 'failed']])->baseline(new Version($to));
+    }
+
+    #[TestWith([null, 'There is no migration in the folders.'])]
+    #[TestWith(['20260101000000', 'There is no migration 20260101000000 in the folders.'])]
+    public function testWithNoFileThereIsNothingToSay(?string $to, string $message): void
+    {
+        $this->expectExceptionObject(new InvalidArgumentException($message));
+
+        $this->older([])->baseline($to === null ? null : new Version($to));
+    }
+
+    public function testADatabaseWithNoTableIsNotOlderThanOneThatMakesATable(): void
+    {
+        $this->add('20260101000000');
+        $this->add('20260102000000', body: "yield new RawSql('CREATE TABLE plans (id INT)');");
+        $resolver = $this->older([], ['SELECT EXISTS' => 0]);
+
+        $this->assertCount(1, self::found($resolver->baseline(new Version('20260101000000')))->resolutions);
+
+        $this->expectExceptionObject(new RefusedException('The migrations up to 20260102000000 make a table, and the database db-1/app has none. So it does not have all of them.'));
+
+        $resolver->baseline(new Version('20260102000000'));
+    }
+
+    public function testABaselineRendersOnlyTheOnesThatItRecords(): void
+    {
+        $this->add('20260101000000');
+        $file = $this->add('20260102000000', body: 'yield 1;');
+        $resolver = $this->older([]);
+
+        $this->assertEquals([$file], self::found($resolver->baseline(new Version('20260101000000')))->pending);
+
+        $this->expectExceptionObject(new InvalidMigrationException("{$file->path}, step 1: A step is a builder of a statement, or a RawSql, and this is int."));
+
+        $resolver->baseline(new Version('20260102000000'));
+    }
+
+    /** @param string $version of a migration that comes while a person reads, or of the one that was there, which is edited */
+    #[TestWith(['20260101000000', '20260101000000', false])]
+    #[TestWith(['20260101000000', '20251231000000', false])]
+    #[TestWith(['20260101000000', '20260102000000', true])]
+    #[TestWith([null, '20260101000000', false])]
+    #[TestWith([null, '20260102000000', false])]
+    public function testABaselineIsLookedAtAgainForWhatItRecords(?string $to, string $version, bool $isRecorded): void
+    {
+        $this->add('20260101000000');
+        $resolver = $this->older([]);
+        $shown = self::found($resolver->baseline($to === null ? null : new Version($to)));
+        $this->add($version, body: "yield new RawSql('SELECT 2');");
+        $isRecorded || $this->expectException(ChangedPlanException::class);
+
+        $resolver->record($shown);
+
+        $this->assertSame(self::RECORDED, $this->ran());
+    }
+
+    public function testABaselineThatSomeoneElseRecordedMeanwhile(): void
+    {
+        $recorded = self::recorded($this->add('20260101000000'));
+        $this->add('20260102000000');
+        $resolver = $this->resolver(FakePdo::series([], [], [self::row($recorded)]));
+        [$first, $both] = [self::found($resolver->baseline(new Version('20260101000000'))), self::found($resolver->baseline(new Version('20260102000000')))];
+
+        $resolver->record($first);
+        $this->assertSame(['lock', 'release'], $this->ran(), 'It says the same.');
+        $this->pdo->ran = [];
+
+        try {
+            $resolver->record($both);
+            $this->fail('It was recorded.');
+        } catch (RefusedException) {
+            $this->assertSame(['lock', 'release'], $this->ran());
+        }
+    }
+
+    /** With a part of them there, the others would look as if they never ran. */
+    public function testABaselineIsThereAsAWholeOrNotAtAll(): void
+    {
+        $this->add('20260101000000');
+        $this->add('20260102000000');
+        $resolver = $this->older([], ['INSERT INTO' => FakePdo::series(7, FakePdo::error('HY000', 1205), 7), 'SHOW WARNINGS' => []]);
+
+        $resolver->record(self::found($resolver->baseline(new Version('20260102000000'))));
+
+        $this->assertSame([1], $this->pauses);
+        $this->assertSame(['lock', 'BEGIN', ...self::ADDED, 'start', 'ROLLBACK', 'BEGIN', ...self::ADDED, ...self::ADDED, 'COMMIT', 'release'], $this->ran());
+    }
+
+    public function testNoBaselineIsRecordedWhileARunIsGoingOn(): void
+    {
+        $this->add('20260101000000');
+
+        $this->expectExceptionObject(new BusyException('Another run is going on in db-1/app, so nothing was recorded. It is of deployer, in session 61.'));
+
+        $this->older([], ['SELECT l.' => self::HOLDER])->baseline(null);
+    }
+
     public function testItCanSayNothing(): void
     {
         $this->file('now');
@@ -368,6 +595,11 @@ final class ResolverTest extends TestCase
         $this->assertSame(self::RECORDED, $this->ran());
     }
 
+    private static function recorded(MigrationFile $file): RecordedMigration
+    {
+        return RecordedMigration::fromPlan(new PlannedMigration($file, self::target()));
+    }
+
     /** Writes a migration that gives a text, such as the time that it is of. */
     private function file(string $text, ?string $module = null): MigrationFile
     {
@@ -377,9 +609,15 @@ final class ResolverTest extends TestCase
     /** Writes a migration with the body of its `up()`, and gives its file as the project has it. */
     private function build(string $body, ?string $module = null): MigrationFile
     {
+        return $this->add(self::VERSION, $module, $body);
+    }
+
+    /** The same, for any version. Without a body, it gives a statement of its own. */
+    private function add(string $version, ?string $module = null, ?string $body = null): MigrationFile
+    {
         $folder = $module === null ? 'migrations' : "modules/{$module}";
 
-        return new MigrationFile($this->folder->migration($body, "{$folder}/" . self::VERSION . '_a.php')->path, $module);
+        return new MigrationFile($this->folder->migration($body ?? "yield new RawSql('SELECT \"{$module} {$version}\"');", "{$folder}/{$version}_a.php")->path, $module);
     }
 
     private function policy(): Policy
@@ -421,6 +659,23 @@ final class ResolverTest extends TestCase
         });
     }
 
+    /**
+     * A resolver on a database that is older than its migrations.
+     *
+     * @param array<int, array<string, string>>       $last    what the last attempt was, by the day of its version, in the order that they ran in
+     * @param array<string, Answer|Closure(): Answer> $answers
+     */
+    private function older(array $last, array $answers = []): Resolver
+    {
+        $rows = [];
+
+        foreach ($last as $day => $changes) {
+            $rows[] = self::row(new RecordedMigration(self::target(), 'a', 'b', '{"format":1,"steps":[]}'), $changes + ['id' => $day, 'version' => "2026010{$day}000000"]);
+        }
+
+        return $this->resolver(static fn (): array => $rows, $answers);
+    }
+
     /** @return list<string> what ran on the server but for what it only asks, in short */
     private function ran(): array
     {
@@ -445,32 +700,37 @@ final class ResolverTest extends TestCase
         return $ran;
     }
 
-    /** @return list<null|int|string> what tells the row that it wrote: which migration, the direction, the run, its SQL, what undoes it and the flags */
+    /** @return list<list<null|int|string>> what tells each row that it wrote: which migration, the direction, the run, its SQL, what undoes it and the flags */
     private function written(): array
     {
+        $rows = [];
+
         foreach ($this->pdo->ran as [$sql, $values]) {
             if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
-                return [$values[0], $values[1], $values[2], $values[3], $values[5], $values[6], $values[10], $values[11], $values[19]];
+                $rows[] = [$values[0], $values[1], $values[2], $values[3], $values[5], $values[6], $values[10], $values[11], $values[19]];
             }
         }
 
-        $this->fail('It wrote no row.');
+        return $rows;
     }
 
-    /** What it found, which the test takes for granted. */
-    private static function found(?Resolution $resolution): Resolution
+    /**
+     * What it found, which the test takes for granted.
+     *
+     * @template T of Baseline|Resolution
+     *
+     * @param null|T $found
+     *
+     * @return T
+     */
+    private static function found(Baseline|Resolution|null $found): Baseline|Resolution
     {
-        return $resolution ?? self::fail('The history says so already.');
+        return $found ?? self::fail('The history says so already.');
     }
 
     private static function target(): Target
     {
         return new Target(new MariaDbDialect('12.3.4'));
-    }
-
-    private static function recorded(MigrationFile $file): RecordedMigration
-    {
-        return RecordedMigration::fromPlan(new PlannedMigration($file, self::target()));
     }
 
     /**

@@ -315,22 +315,23 @@ final class HistoryTest extends TestCase
     }
 
     #[DataProvider('lacks')]
-    public function testADatabaseWithNoTableLacksWhatMakesOne(string $statement, bool $others, bool $lacks): void
+    public function testADatabaseWithNoTableLacksWhatMakesOne(string $statement, bool $others, bool $lacks, int $asked): void
     {
-        [$history] = self::history(Engine::MariaDB, others: $others);
-        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'a', 'b', self::recorded('SET @a = 1', $statement)['sql']);
+        [$history, $pdo] = self::history(Engine::MariaDB, others: $others);
+        $recorded = static fn (string $sql): RecordedMigration => new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'a', 'b', self::recorded('SET @a = 1', $sql)['sql']);
 
-        $this->assertSame($lacks, $history->lacksTablesOf($recorded));
+        $this->assertSame($lacks, $history->lacksTablesOf($recorded('SET @b = 1'), $recorded($statement), $recorded($statement)));
+        $this->assertCount($asked, self::ran($pdo), 'It asks once, for however many there are.');
     }
 
-    /** @return iterable<string, array{string, bool, bool}> */
+    /** @return iterable<string, array{string, bool, bool, int}> */
     public static function lacks(): iterable
     {
-        yield 'it makes one' => ['CREATE TABLE plans (id INT)', false, true];
+        yield 'it makes one' => ['CREATE TABLE plans (id INT)', false, true, 1];
 
-        yield 'it makes none' => ['CREATE FUNCTION one() RETURNS INT RETURN 1', false, false];
+        yield 'it makes none' => ['CREATE FUNCTION one() RETURNS INT RETURN 1', false, false, 0];
 
-        yield 'there is one' => ['CREATE TABLE plans (id INT)', true, false];
+        yield 'there is one' => ['CREATE TABLE plans (id INT)', true, false, 1];
     }
 
     #[DataProvider('engines')]
@@ -338,7 +339,7 @@ final class HistoryTest extends TestCase
     {
         [$history, $pdo] = self::history($engine);
 
-        $this->assertSame('The database has tables, and no history of what made them, so nothing says which of these migrations it has already.', $history->doubt([]));
+        $this->assertSame('The database has tables, and no history of what made them, so nothing says which of these migrations it has already. baseline records that: --to= takes the version of the last one that it has, or none.', $history->doubt([]));
         $this->assertCount(1, self::ran($pdo));
     }
 
@@ -368,7 +369,7 @@ final class HistoryTest extends TestCase
         $history = self::beside(['old_history' => $rows]);
 
         $this->assertSame(
-            $isDoubt ? 'The history `app`.`migrations_history` has nothing, and `app`.`old_history`, in the same database, says that blog/20261226120000_add_plans ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table.' : null,
+            $isDoubt ? 'The history `app`.`migrations_history` has nothing, and `app`.`old_history`, in the same database, says that blog/20261226120000_add_plans ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table. If it was not, baseline records which ones ran here: --to= takes the version of the last one, or none.' : null,
             $history->doubt([$this->addPlans('shop'), $this->addPlans('blog')])
         );
     }
@@ -577,7 +578,7 @@ final class HistoryTest extends TestCase
         }
 
         // It has no table that is older than those histories.
-        return self::history(Engine::MariaDB, $answers + ["SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ?)" => false])[0];
+        return self::history(Engine::MariaDB, $answers + ["SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ? AND NOT (" => false])[0];
     }
 
     private static function read(Engine $engine): string
