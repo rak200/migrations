@@ -73,9 +73,11 @@ final readonly class RunLock
     /**
      * Takes the lock, or fails at once. What a run decides by, such as the history, is read after it.
      *
+     * @param string $so what the message says that did not happen
+     *
      * @throws BusyException when another run has it
      */
-    public function take(): void
+    public function take(string $so = 'nothing ran'): void
     {
         if ($this->isOff) {
             return;
@@ -87,17 +89,21 @@ final readonly class RunLock
         }, $this->name)->fetchColumn();
 
         if (!$taken) {
-            throw $this->busy();
+            throw $this->busy($so);
         }
     }
 
-    /** What to throw where another run is going on. It says whose that one is. */
-    public function busy(): BusyException
+    /**
+     * What to throw where another run is going on. It says whose that one is.
+     *
+     * @param string $so what the message says that did not happen
+     */
+    public function busy(string $so = 'nothing ran'): BusyException
     {
         $run = $this->holder();
 
         return new BusyException(
-            "Another run is going on in {$this->database->name}, so nothing ran. "
+            "Another run is going on in {$this->database->name}, so {$so}. "
             . ($run === null ? 'It has just ended.' : "It is of {$run->owner()}.")
         );
     }

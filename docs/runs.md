@@ -8,7 +8,7 @@ A run takes an advisory lock before it reads the [history](history.md) for its p
 
 > Another run is going on in db-1/app, so nothing ran. It is of deployer from 10.0.0.5, in session 61.
 
-With nothing pending a run takes no lock, and exits 0 even while another one goes on.
+With nothing pending a run takes no lock, and exits 0 even while another one goes on. [`resolve`](resolve.md) takes it too, to record what a person says.
 
 - There is one lock for each history. Two projects in one database, each with [its own](history.md#where-it-is), can run at the same time.
 - The server frees it when the session ends, however it ends. When a runner is killed, that is at once, or when the statement that it left on the server ends.

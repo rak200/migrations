@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations;
 
+use Rak200\Utils\Arr;
 use Rak200\Utils\Dt;
 use Rak200\Utils\Str;
 use Stringable;
@@ -29,16 +30,26 @@ final readonly class MigrationStatus implements Stringable
         public ?string $error = null
     ) {}
 
-    /** The line of it that `status` prints: where it stands, when its last attempt began, and its name. */
+    /**
+     * The line of it that `status` prints: where it stands, when its last attempt began, its name, and what
+     * else there is to say of that attempt.
+     */
     public function __toString(): string
     {
-        $time = $this->attempt === null ? '' : Dt::format($this->attempt->startedAt, 'Y-m-d H:i') . ' UTC';
+        $attempt = $this->attempt;
+        $time = $attempt === null ? '' : Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC';
 
-        return Str::padEnd($this->standing->value, 9) . Str::padEnd($time, 22) . $this->name . match (true) {
-            $this->attempt === null, !$this->standing->isPending() => '',
-            $this->attempt->state !== State::Failed => ' (undone)',
-            $this->attempt->errorCode === null => ' (failed)',
-            default => ' (failed, with the error ' . Printable::line($this->attempt->errorCode) . ')',
+        $notes = match (true) {
+            $attempt === null, !$this->standing->isPending() => [],
+            $attempt->state !== State::Failed => ['undone'],
+            $attempt->errorCode === null => ['failed'],
+            default => ['failed, with the error ' . Printable::line($attempt->errorCode)],
         };
+
+        if ($attempt !== null && Arr::contains($attempt->flags, Attempt::RESOLVED)) {
+            $notes[] = 'recorded by resolve';
+        }
+
+        return Str::padEnd($this->standing->value, 9) . Str::padEnd($time, 22) . $this->name . ($notes === [] ? '' : ' (' . Str::join($notes, ', ') . ')');
     }
 }

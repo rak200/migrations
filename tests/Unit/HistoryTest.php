@@ -10,6 +10,7 @@ use DateTimeZone;
 use PDOException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Attempt;
 use Rak200\Migrations\Connection;
@@ -133,6 +134,7 @@ final class HistoryTest extends TestCase
             'error_code' => '1205',
             'started_at' => '2026-12-26 14:18:40.878583',
             'finished_at' => '2026-12-26 14:18:41.000000',
+            'flags' => '["NoDrop off","resolve"]',
         ]]]);
 
         $this->assertEquals([new Attempt(
@@ -149,7 +151,8 @@ final class HistoryTest extends TestCase
             4,
             '1205',
             new DateTimeImmutable('2026-12-26 14:18:40.878583', new DateTimeZone('UTC')),
-            new DateTimeImmutable('2026-12-26 14:18:41', new DateTimeZone('UTC'))
+            new DateTimeImmutable('2026-12-26 14:18:41', new DateTimeZone('UTC')),
+            ['NoDrop off', 'resolve']
         )], $history->attempts());
     }
 
@@ -159,8 +162,22 @@ final class HistoryTest extends TestCase
 
         $attempt = $history->attempts()[0];
 
-        $this->assertSame([null, State::Running, null, null, null], [$attempt->module, $attempt->state, $attempt->finishedAt, $attempt->errorCode, $attempt->downSql]);
+        $this->assertSame([null, State::Running, null, null, null, []], [$attempt->module, $attempt->state, $attempt->finishedAt, $attempt->errorCode, $attempt->downSql, $attempt->flags]);
         $this->assertEquals(new Target(new PostgresDialect('18.7')), $attempt->recorded->target);
+    }
+
+    /**
+     * As in a row that someone wrote by hand.
+     *
+     * @param list<string> $read
+     */
+    #[TestWith(['null', []])]
+    #[TestWith(['"resolve"', ['resolve']])]
+    public function testFlagsThatAreNoListAreReadAsOne(string $flags, array $read): void
+    {
+        [$history] = self::history(Engine::MariaDB, [self::MARIADB_READ => [self::row(['flags' => $flags])]]);
+
+        $this->assertSame($read, $history->attempts()[0]->flags);
     }
 
     public function testTheyComeInTheOrderTheyWereAppliedIn(): void
@@ -233,6 +250,8 @@ final class HistoryTest extends TestCase
         yield 'a state' => [['state' => 'ok'], '"ok" is not a valid backing value'];
 
         yield 'an engine' => [['dialect' => 'mysql'], '"mysql" is not a valid backing value'];
+
+        yield 'the flags' => [['flags' => 'none'], 'Syntax error'];
     }
 
     /** @param list<string> $statements */
@@ -293,6 +312,25 @@ final class HistoryTest extends TestCase
         [$history] = self::history(Engine::MariaDB, [self::MARIADB_READ => [self::row(self::recorded('CREATE TABLE plans (id INT)'))]]);
 
         $this->assertCount(1, $history->attempts());
+    }
+
+    #[DataProvider('lacks')]
+    public function testADatabaseWithNoTableLacksWhatMakesOne(string $statement, bool $others, bool $lacks): void
+    {
+        [$history] = self::history(Engine::MariaDB, others: $others);
+        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'a', 'b', self::recorded('SET @a = 1', $statement)['sql']);
+
+        $this->assertSame($lacks, $history->lacksTablesOf($recorded));
+    }
+
+    /** @return iterable<string, array{string, bool, bool}> */
+    public static function lacks(): iterable
+    {
+        yield 'it makes one' => ['CREATE TABLE plans (id INT)', false, true];
+
+        yield 'it makes none' => ['CREATE FUNCTION one() RETURNS INT RETURN 1', false, false];
+
+        yield 'there is one' => ['CREATE TABLE plans (id INT)', true, false];
     }
 
     #[DataProvider('engines')]
@@ -395,7 +433,7 @@ final class HistoryTest extends TestCase
         $sql = RecordedSql::encode([[new PreparedStatement('SELECT 1', []), new PreparedStatement('SELECT 2', [])], [new PreparedStatement('SELECT 3', [])]]);
         $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'the checksum', 'the file', $sql);
 
-        $this->assertSame(7, $history->start(new MigrationFile('blog/20261226120000_add_plans.php', 'blog'), Direction::Up, 3, $recorded, 'what undoes it', ['NoDrop', 'StrictMode']));
+        $this->assertSame(7, $history->start(new MigrationFile('blog/20261226120000_add_plans.php', 'blog'), Direction::Up, 3, $recorded, 'what undoes it', ['--allow-out-of-order=20261226120000', 'more']));
         $this->assertSame([[self::MARIADB_START, [
             'blog',
             '20261226120000',
@@ -416,7 +454,7 @@ final class HistoryTest extends TestCase
             'deployer',
             gethostname(),
             'a25fcd5',
-            '["NoDrop","StrictMode"]',
+            '["NoDrop off","RightDatabase off","--allow-out-of-order=20261226120000","more"]',
         ]]], self::ran($pdo));
     }
 
@@ -432,7 +470,7 @@ final class HistoryTest extends TestCase
         $values = self::ran($pdo)[3][1];
 
         $this->assertSame(['blog', '20261226120000', 'gone', 'down'], array_slice($values, 0, 4));
-        $this->assertSame([null, '[]'], [$values[11], $values[19]]);
+        $this->assertSame([null, '["NoDrop off","RightDatabase off"]'], [$values[11], $values[19]]);
         $this->assertNull($values[16], 'Nobody said who it is.');
     }
 
@@ -580,6 +618,7 @@ final class HistoryTest extends TestCase
             'error_code' => null,
             'started_at' => '2026-12-26 14:18:40.878583',
             'finished_at' => '2026-12-26 14:18:41.000000',
+            'flags' => '[]',
         ];
     }
 
@@ -597,7 +636,7 @@ final class HistoryTest extends TestCase
      */
     private static function history(Engine $engine, array $answers = [], SchemaNames $schemas = SchemaNames::Prefix, bool $others = true, UuidStorage $uuids = UuidStorage::Binary): array
     {
-        $policy = Policy::create()->targets('12.3', '18', $schemas, $uuids)->turnOff(Rule::RightDatabase)->codeVersion('a25fcd5');
+        $policy = Policy::create()->targets('12.3', '18', $schemas, $uuids)->turnOff(Rule::RightDatabase, Rule::NoDrop)->codeVersion('a25fcd5');
         [$driver, $version, $read, $comment] = match ($engine) {
             Engine::MariaDB => ['mysql', '12.3.4-MariaDB-ubu2404', self::MARIADB_READ, 'SELECT table_comment'],
             Engine::PostgreSQL => ['pgsql', '18.7', self::PGSQL_READ, 'SELECT COALESCE(obj_description('],

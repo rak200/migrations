@@ -45,6 +45,12 @@ final readonly class Printable
     /** Which migration it is, on one line, such as `blog/20261216143000_create_plans`. */
     public static function name(Attempt|MigrationFile $migration): string
     {
-        return self::line(($migration->module === null ? '' : "{$migration->module}/") . "{$migration->version}_{$migration->name}");
+        return self::id($migration) . self::line("_{$migration->name}");
+    }
+
+    /** The same as `resolve` takes it, such as `blog/20261216143000`. */
+    public static function id(Attempt|MigrationFile $migration): string
+    {
+        return self::line(($migration->module === null ? '' : "{$migration->module}/") . $migration->version);
     }
 }

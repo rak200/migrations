@@ -15,11 +15,11 @@ use Rak200\Migrations\NonTransactionalMigration;
 use Rak200\Migrations\Tests\Fixtures\RunningCommand;
 
 use function array_map;
+use function array_slice;
 use function is_string;
 use function preg_match_all;
 use function rename;
 use function str_contains;
-use function str_replace;
 use function strtolower;
 use function unlink;
 use function var_export;
@@ -34,7 +34,7 @@ use function var_export;
 #[Group('database')]
 final class MigrateTest extends CommandTestCase
 {
-    private const string BLOCKED = 'Until someone settles it, no migration runs.';
+    private const string BLOCKED = 'Until someone settles it with resolve, no migration runs.';
 
     #[DataProvider('engines')]
     public function testWhatIsPendingIsAppliedOnce(Engine $engine): void
@@ -101,10 +101,10 @@ final class MigrateTest extends CommandTestCase
             TEXT;
 
         // What is typed is there too, as the terminal shows it.
-        $this->assertSame([1, "{$question} no\n\nNobody said yes, so nothing ran.\n"], $this->answer('no'));
+        $this->assertSame([1, "{$question} no\n\nNobody said yes, so nothing ran.\n"], $this->answer('migrate', 'no'));
         $this->assertSame([], $this->tables());
 
-        $this->assertSame([0, "{$question} yes\n\n20260101000000_plans\n  Applied in N s.\n\nApplied: 1.\n"], $this->answer('yes'));
+        $this->assertSame([0, "{$question} yes\n\n20260101000000_plans\n  Applied in N s.\n\nApplied: 1.\n"], $this->answer('migrate', 'yes'));
         $this->assertSame(['1 done 1/1'], $this->rows());
     }
 
@@ -190,7 +190,7 @@ final class MigrateTest extends CommandTestCase
         $this->assertSame([1, ''], [$code, $said]);
         $this->assertStringStartsWith('PROJECT/migrations/20260101000001_change.php, step ' . ($inTransaction ? 2 : 1) . ': It failed or was cut short, and that could not be written to the history. '
             . ($inTransaction ? 'Either all of the migration is there, or nothing.' : self::BLOCKED) . "\n\n  UPDATE ", $err);
-        $this->assertStringEndsWith("\n\nThis says what the history has of it:\n\n  bin/migrations status --config=PROJECT/migrations.php\n", $err);
+        $this->assertStringEndsWith(($inTransaction ? "\n\nThis says what the history has of it:\n\n  bin/migrations status" : "\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve") . " --config=PROJECT/migrations.php\n", $err);
         $holder->commit();
 
         $this->assertUnknown($inTransaction);
@@ -520,6 +520,16 @@ final class MigrateTest extends CommandTestCase
         $this->assertStringStartsWith('PROJECT/migrations/20260101000001_change.php, step 1: It failed, and rows that the migration wrote to a table with no transactions stay. ' . self::BLOCKED, $err);
         $this->assertSame(['1 3'], self::values($this->administrator(Engine::MariaDB, self::DATABASE), "SELECT CONCAT((SELECT COUNT(*) FROM logged), ' ', (SELECT COUNT(*) FROM aria_logs))"));
         $this->assertSame(ExitCode::Failed, $this->type('status --check', self::OTHER)[0]);
+        $this->assertSame([ExitCode::Failed, <<<'SQL'
+            -- SERVER/migrations_app, test
+
+            -- 20260101000001_change stopped halfway: it failed with the error 1062.
+
+            -- This was undone, but for rows in a table with no transactions:
+            INSERT INTO `logged` (`id`) VALUES (2), (1);
+
+
+            SQL], array_slice($this->type('resolve', self::OTHER), 0, 2));
     }
 
     /** Makes the database, with what the migrations of the tests need, made by a first one. */
@@ -611,17 +621,6 @@ final class MigrateTest extends CommandTestCase
             $this->assertSame([ExitCode::Failed, ['2 running 1/3'], [1], $plans], [$code, $this->rows(), $this->notes(), $this->plans()]);
             $this->assertStringStartsWith("No migration runs:\n\n20260101000001_change stopped halfway: it began at YYYY-MM-DD HH:MM UTC, and nothing says that it ended. It ran 1 of 3 statements, and the next one can have run too. " . self::BLOCKED, $err);
         }
-    }
-
-    /** @return array{int, string} how `migrate` ended at a terminal, where a person typed this, and all that is there */
-    private function answer(string $typed): array
-    {
-        $command = $this->start($this->command('migrate'), true);
-        $said = $command->until('Type yes: ');
-        $command->type($typed);
-        [$code, $rest] = $command->end();
-
-        return [$code, $this->letters(self::withoutWatch(str_replace("\r\n", "\n", $said . $rest)))];
     }
 
     /** @return list<mixed> each attempt after what {@see self::prepare()} ran: its run, its state, and how many statements ran */

@@ -200,6 +200,23 @@ abstract class CommandTestCase extends DatabaseTestCase
     }
 
     /**
+     * Types a command at a terminal, and then an answer to its question.
+     *
+     * @param string $typed the verb and its options, with a space between them
+     *
+     * @return array{int, string} how it ended, and all that is there, with what was typed
+     */
+    final protected function answer(string $typed, string $answer): array
+    {
+        $command = $this->start($this->command($typed), true);
+        $said = $command->until('Type yes: ');
+        $command->type($answer);
+        [$code, $rest] = $command->end();
+
+        return [$code, $this->letters(self::withoutWatch(str_replace("\r\n", "\n", $said . $rest)))];
+    }
+
+    /**
      * Waits for the end of a run that a test started.
      *
      * @return array{int, string, string} its exit code, and what it said since its last line that was read

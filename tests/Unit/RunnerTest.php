@@ -61,7 +61,7 @@ final class RunnerTest extends TestCase
     /** The one of a connection that is lost. */
     private const array LOST = ['HY000', 2006];
 
-    private const string BLOCKED = ' Until someone settles it, no migration runs.';
+    private const string BLOCKED = ' Until someone settles it with resolve, no migration runs.';
 
     /** A run of another session, as MariaDB shows it. */
     private const array HOLDER = [['session' => 61, 'user' => 'deployer', 'host' => null, 'shown' => 1, 'sql' => null, 'statement' => null, 'seconds' => '0', 'waits' => 0]];
@@ -357,15 +357,20 @@ final class RunnerTest extends TestCase
 
         $this->runner(answers: $this->history($this->ranBefore($newest)), policy: static fn (Policy $policy): Policy => $policy->turnOffIn('test', Rule::NoDrop)->turnOffIn('other', Rule::StrictMode), late: $late)->migrate();
 
-        foreach ($this->pdo->ran as [$sql, $values]) {
-            if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
-                $this->assertSame('["NoDrop off","RightDatabase off","--allow-out-of-order=20260101000000","--allow-out-of-order=20250101000000"]', $values[19]);
+        $this->assertSame(['["NoDrop off","RightDatabase off","--allow-out-of-order=20260101000000","--allow-out-of-order=20250101000000"]'], $this->flags());
+    }
 
-                return;
-            }
-        }
+    /** Its rows alone can be there then, and not what else it did. */
+    public function testItRecordsThatWhatStoppedWasInATransaction(): void
+    {
+        $this->rows('00_a', 'a');
+        $missing = FakePdo::error(...self::MISSING);
 
-        $this->fail('It wrote no row.');
+        $this->failure(['INSERT INTO `a`' => $missing, 'SHOW WARNINGS' => [['Code' => 1196]]]);
+        $this->assertSame(['["RightDatabase off"]', '["RightDatabase off","in a transaction"]'], $this->flags());
+
+        $this->failure(['INSERT INTO `a`' => $missing]);
+        $this->assertSame(['["RightDatabase off"]', '["RightDatabase off"]'], $this->flags());
     }
 
     public function testTheRulesThatAreOffInItsEnvironmentAreOff(): void
@@ -440,7 +445,15 @@ final class RunnerTest extends TestCase
             2,
             'It failed, and rows that the migration wrote to a table with no transactions stay.' . self::BLOCKED,
             State::Stopped,
-            ['BEGIN', 'start in run 1', 'INSERT a', 'INSERT b', 'ROLLBACK', 'warnings', 'BEGIN', 'start in run 1', 'finish stopped 0 1146', 'COMMIT'],
+            ['BEGIN', 'start in run 1', 'INSERT a', 'INSERT b', 'ROLLBACK', 'warnings', 'BEGIN', 'start in run 1', 'finish stopped 1 1146', 'COMMIT'],
+        ];
+
+        yield 'at its end, and rows stay' => [
+            ['COMMIT' => FakePdo::series($missing, true), 'SHOW WARNINGS' => [['Code' => 1196]]],
+            null,
+            'It failed, and rows that the migration wrote to a table with no transactions stay.' . self::BLOCKED,
+            State::Stopped,
+            ['BEGIN', 'start in run 1', 'INSERT a', 'INSERT b', 'finish done 2', 'COMMIT', 'ROLLBACK', 'warnings', 'BEGIN', 'start in run 1', 'finish stopped 2 1146', 'COMMIT'],
         ];
 
         $unknown = 'It failed or was cut short, and that could not be written to the history. Either all of the migration is there, or nothing.';
@@ -696,6 +709,7 @@ final class RunnerTest extends TestCase
             'error_code' => null,
             'started_at' => '2026-12-26 14:18:40.878583',
             'finished_at' => '2026-12-26 14:18:41.000000',
+            'flags' => '[]',
         ];
     }
 
@@ -759,6 +773,20 @@ final class RunnerTest extends TestCase
         }
 
         $this->fail('It did not fail.');
+    }
+
+    /** @return list<null|int|string> the flags of each attempt that it added */
+    private function flags(): array
+    {
+        $flags = [];
+
+        foreach ($this->pdo->ran as [$sql, $values]) {
+            if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
+                $flags[] = $values[19];
+            }
+        }
+
+        return $flags;
     }
 
     /** What it said, with a letter in the place of each time. */

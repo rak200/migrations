@@ -1,6 +1,6 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last four use a database:
+`vendor/bin/migrations` takes a verb. Only the last five use a database:
 
 | Verb | What it does |
 | --- | --- |
@@ -9,6 +9,7 @@
 | [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
 | [`migrate`](#migrate) | applies the migrations that are pending |
 | [`status`](#status) | says which migrations a database has, and which are pending |
+| [`resolve`](#resolve) | shows what ran of a migration that stopped halfway, and records what a person says of it |
 | [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
 | [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
@@ -79,6 +80,17 @@ It says [where each migration stands](status.md#where-a-migration-stands) on a d
 
 When it cannot connect, only the code of the failure shows. `-v` shows the rest of [what the driver says](connection.md#when-it-cannot-connect), which can name the user and the server.
 
+## `resolve`
+
+```
+vendor/bin/migrations resolve --connection=production
+vendor/bin/migrations resolve --connection=production --applied=20261218101500
+```
+
+Alone, it shows what ran of a migration that stopped halfway, what failed and what did not run. With `--applied=` or `--rolled-back=`, it records that the database has a migration, or that it does not, and runs nothing. [Which one to say](resolve.md#which-one-to-say), and what else it is for, is on a page of its own.
+
+`--connection=` and `-v` are as in [`status`](#status).
+
 ## `watch` and `cancel`
 
 ```
@@ -95,7 +107,7 @@ Both are for another terminal, while a run goes on: `watch` shows [what it waits
 | Exit code | `ExitCode` | Meaning |
 | --- | --- | --- |
 | 0 | `ExitCode::Done` | done, or nothing to do |
-| 1 | `ExitCode::Failed` | failed, or refused |
+| 1 | `ExitCode::Failed` | failed, or refused. `resolve` alone ends so when a migration stopped halfway |
 | 2 | `ExitCode::Usage` | typed wrong, such as an option that does not exist: nothing ran |
 | 3 | `ExitCode::Pending` | migrations are pending, and nothing would stop a run. Only `status --check` ends so |
 | 4 | `ExitCode::Busy` | another session is in the way, and nothing is half done: worth another try |
@@ -115,6 +127,7 @@ What the verbs do is in classes, for a project that already has a console:
 | [`Runner`](migrate.md#runner) | applies what is pending |
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
+| [`Resolver`](resolve.md#resolver) | records that a database has a migration, or that it does not |
 | `Console` | runs the whole command, with `run()` |
 
 `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:
@@ -136,7 +149,7 @@ exit($console->run(['bin/app', 'lint'])->value);
 | --- | --- |
 | `Closure $out` | writes what a verb gives |
 | `Closure $err` | writes what went wrong, and a question |
-| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then `migrate` [asks nobody](migrate.md#in-production) |
+| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then, in production, `migrate` [asks nobody](migrate.md#in-production), and `resolve` [records nothing](resolve.md#in-production) |
 | `array $command` | what starts this same console in another process, so that `migrate` has [a `watch` beside it](runs.md#what-a-run-waits-for). A verb and its options go after it. Without it there is none |
 | `?Closure $pause` | for a test, takes the place of `usleep()` |
 

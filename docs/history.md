@@ -34,7 +34,7 @@ A user with no right to read the history gets the error of the server, and not a
 
 ## What it holds
 
-One row for each attempt to apply a migration, or to undo it. A row changes while its attempt runs, and never after it ended. The last row of a migration is its state.
+One row for each attempt to apply a migration, or to undo it. What a person [says of a migration](resolve.md) is a row too, in which nothing ran. A row changes while its attempt runs, and never after it ended. The last row of a migration is its state.
 
 | Columns | What they say |
 | --- | --- |
@@ -42,7 +42,7 @@ One row for each attempt to apply a migration, or to undo it. A row changes whil
 | `module`, `version`, `name` | which migration |
 | `direction` | `up` when it applies the migration, `down` when it undoes it |
 | `state` | `running`, `done`, `failed`, when it left nothing, or `stopped`, when a part of it is there, or can be. One that is running with no run going on was cut short |
-| `batch` | the run it was part of |
+| `batch` | the run it was part of. A row of [`resolve`](resolve.md) has the one of the attempt that it settles, or a new one when nothing was there of the migration |
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
@@ -54,7 +54,7 @@ One row for each attempt to apply a migration, or to undo it. A row changes whil
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |
 | `db_user`, `os_user`, `host` | the user of the database, the one of the system, and the machine |
 | `code_version` | the version of the project's code, when the policy has a [`codeVersion()`](policy.md#policy) |
-| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take |
+| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve`, for what [a person said](resolve.md), and `in a transaction`, for one that stopped in one: what ran of it was undone, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
 
 The message of an error is not there, since it can have the values of a row in it. The values that a migration writes are, so customers' data and passwords do not belong in one.
 
@@ -77,7 +77,7 @@ foreach ($history->attempts() as $attempt) {
 | `attempts()` | gives the last attempt of each migration, in the order they were applied in. With no table there is none |
 | `create()` | makes the table, unless it is there. On MariaDB that commits a transaction that is open |
 | `nextBatch()` | gives the number for a new run, one more than that of the last |
-| `start($migration, $direction, $batch, $recorded, $downSql, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What it runs is a [`RecordedMigration`](changes.md#recordedmigration) |
+| `start($migration, $direction, $batch, $recorded, $downSql, $flags)` | adds an attempt that is running, and gives its number. The migration is a `MigrationFile`, or an earlier `Attempt` when the file is gone. What it runs is a [`RecordedMigration`](changes.md#recordedmigration). It adds the rules that are off to the flags |
 | `advance($attempt, $done)` | says how many of its statements ran, each time that one more did |
 | `finish($attempt, $done, $milliseconds, $error, $stopped)` | ends it: done, or failed when there is an error, of which it keeps the code alone. `$stopped` says that a part of what failed is there, or can be |
 
@@ -95,7 +95,9 @@ In a transaction, a row goes when what ran is undone. `advance()` and `finish()`
 | `$total`, `$done` | how many statements it has, and how many of them ran |
 | `$errorCode` | the code of the error, or null |
 | `$startedAt`, `$finishedAt` | when, in UTC. The second is null while it runs |
+| `$flags` | as in the table |
 | `isApplied()` | whether the database has the migration: it was applied, and not undone since |
+| `isHalfway()` | whether it began, and nothing says that all of it ran, or none |
 
 ## What is refused
 
@@ -109,4 +111,4 @@ Each of these is a `HistoryException`, and nothing runs:
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()` and `name()` write those codes. So are `doubt()`, of a `History`, which says why an empty one can be wrong, and `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()`, `name()` and `id()` write those codes. So are `doubt()` and `lacksTablesOf()`, of a `History`, which say why an empty one can be wrong and whether the database has no table where a migration makes one, and `run()`, of a [`Database`](connection.md#database).

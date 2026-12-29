@@ -14,7 +14,7 @@ enum State: string
     /** It began, and nothing says that it ended. With no run going on, it was cut short. */
     case Running = 'running';
 
-    /** Every statement ran. */
+    /** Every statement ran, or a person said that the database is as if they had. */
     case Done = 'done';
 
     /** It failed, and left nothing. */

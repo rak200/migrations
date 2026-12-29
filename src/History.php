@@ -15,6 +15,7 @@ use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
 use Rak200\Utils\Dt;
+use Rak200\Utils\Exception\MalformedJsonException;
 use Rak200\Utils\Iter;
 use Rak200\Utils\Json;
 use Rak200\Utils\Regex;
@@ -83,7 +84,7 @@ final readonly class History
 
         $attempts = $this->last($this->table);
 
-        if ($this->table->isAlone() && Iter::any($attempts, self::madeTable(...))) {
+        if ($this->table->isAlone() && Iter::any($attempts, static fn (Attempt $attempt): bool => $attempt->isApplied() && self::makesTable($attempt->recorded))) {
             throw new HistoryException(
                 "The history {$this->table->name} says that migrations made tables, and the database {$this->database->name} has none. "
                 . "They were removed, or the database was created again, and the history stayed. If it is meant to be empty, remove the history too:\n\n"
@@ -136,6 +137,20 @@ final readonly class History
         return null;
     }
 
+    /**
+     * Whether a migration makes a table and the database has none, so that it cannot have that migration.
+     * With one like that applied, {@see self::attempts()} would refuse the whole history.
+     *
+     * @internal
+     *
+     * @throws InvalidRecordException when what was recorded cannot be read
+     * @throws PDOException           when the server refuses
+     */
+    public function lacksTablesOf(RecordedMigration $recorded): bool
+    {
+        return $this->table->isAlone() && self::makesTable($recorded);
+    }
+
     /** The number for a run that starts now, which is one more than that of the last. */
     public function nextBatch(): int
     {
@@ -153,8 +168,8 @@ final readonly class History
      * @param RecordedMigration     $recorded  what applies the migration. To undo one, what was recorded when
      *                                         it was applied
      * @param null|string           $downSql   what undoes it, as JSON, or null when nothing does
-     * @param list<string>          $flags     what the run was given that changes what it may do, such as
-     *                                         a rule that is off
+     * @param list<string>          $flags     what else the run was given that changes what it may do. The
+     *                                         rules that are off are there without it
      */
     public function start(Attempt|MigrationFile $migration, Direction $direction, int $batch, RecordedMigration $recorded, ?string $downSql = null, array $flags = []): int
     {
@@ -179,7 +194,10 @@ final readonly class History
             'os_user' => getenv('LOGNAME') ?: getenv('USERNAME') ?: null,
             'host' => gethostname() ?: null,
             'code_version' => $this->policy->codeVersion,
-            'flags' => Json::encode($flags),
+            'flags' => Json::encode([
+                ...Arr::map($this->policy->off($this->database->environment), static fn (Rule $rule): string => "{$rule->name} off"),
+                ...$flags,
+            ]),
         ];
 
         $columns = Str::join(Arr::map(Arr::keys($row), $this->database->target->dialect->quoteSingleIdentifier(...)), ', ');
@@ -251,7 +269,7 @@ final readonly class History
             Engine::PostgreSQL => ["to_char(h.started_at, 'YYYY-MM-DD HH24:MI:SS.US')", "to_char(h.finished_at, 'YYYY-MM-DD HH24:MI:SS.US')"],
         };
 
-        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string}> $rows */
+        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string}> $rows */
         $rows = $this->database->run(
             "SELECT h.*, {$started} AS started_at, {$finished} AS finished_at FROM {$table->name} h WHERE h.id IN (SELECT MAX(id) FROM {$table->name} GROUP BY module, version)"
         )->fetchAll(PDO::FETCH_ASSOC);
@@ -277,12 +295,15 @@ final readonly class History
         }
     }
 
-    /** @param array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string} $row */
+    /** @param array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string} $row */
     private function read(array $row, HistoryTable $table): Attempt
     {
         $time = static fn (string $time) => Dt::parse("{$time} UTC", 'Y-m-d H:i:s.u e');
 
         try {
+            /** @var list<string> $flags */
+            $flags = (array) Json::decode($row['flags']);
+
             return new Attempt(
                 $row['id'],
                 $row['module'],
@@ -297,9 +318,10 @@ final readonly class History
                 $row['statements_done'],
                 $row['error_code'],
                 $time($row['started_at']),
-                $row['finished_at'] === null ? null : $time($row['finished_at'])
+                $row['finished_at'] === null ? null : $time($row['finished_at']),
+                $flags
             );
-        } catch (InvalidArgumentException|ValueError $error) {
+        } catch (InvalidArgumentException|MalformedJsonException|ValueError $error) {
             // Someone wrote it by hand, and the message can have what they wrote.
             throw new HistoryException("Row {$row['id']} of the history {$table->name} cannot be read. " . Printable::text($error->getMessage()), previous: $error);
         }
@@ -324,16 +346,16 @@ final readonly class History
     }
 
     /**
-     * Whether it is applied and made a table, which should then be there. A migration that only made a
+     * Whether a migration makes a table, which should be there once it is applied. One that only makes a
      * function, for example, says nothing of the tables.
      *
      * @throws InvalidRecordException when what was recorded cannot be read
      */
-    private static function madeTable(Attempt $attempt): bool
+    private static function makesTable(RecordedMigration $recorded): bool
     {
-        return $attempt->isApplied() && Iter::any($attempt->recorded->statements(), static fn (PreparedStatement $statement): bool => Regex::matches(
+        return Iter::any($recorded->statements(), static fn (PreparedStatement $statement): bool => Regex::matches(
             '~\bCREATE (?:OR REPLACE |UNLOGGED |FOREIGN )?TABLE\b~i',
-            DropGuard::outline($statement->sql, $attempt->recorded->target->engine)
+            DropGuard::outline($statement->sql, $recorded->target->engine)
         ));
     }
 }

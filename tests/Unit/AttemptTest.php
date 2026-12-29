@@ -25,9 +25,7 @@ final class AttemptTest extends TestCase
     #[DataProvider('ends')]
     public function testAMigrationIsAppliedWhenAllOfItRanAndNothingOfItWasUndone(Direction $direction, State $state, bool $applied): void
     {
-        $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
-
-        $this->assertSame($applied, new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, null, 2, 2, null, new DateTimeImmutable(), null)->isApplied());
+        $this->assertSame($applied, self::ended($direction, $state)->isApplied());
     }
 
     /** @return iterable<string, array{Direction, State, bool}> */
@@ -48,5 +46,30 @@ final class AttemptTest extends TestCase
         yield 'undone in part' => [Direction::Down, State::Stopped, false];
 
         yield 'being undone' => [Direction::Down, State::Running, false];
+    }
+
+    #[DataProvider('states')]
+    public function testItIsHalfwayUntilSomethingSaysThatAllOfItRanOrNone(State $state, bool $halfway): void
+    {
+        $this->assertSame([$halfway, $halfway], [self::ended(Direction::Up, $state)->isHalfway(), self::ended(Direction::Down, $state)->isHalfway()]);
+    }
+
+    /** @return iterable<string, array{State, bool}> */
+    public static function states(): iterable
+    {
+        yield 'it began' => [State::Running, true];
+
+        yield 'it left a part' => [State::Stopped, true];
+
+        yield 'all of it ran' => [State::Done, false];
+
+        yield 'it left nothing' => [State::Failed, false];
+    }
+
+    private static function ended(Direction $direction, State $state): Attempt
+    {
+        $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
+
+        return new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, null, 2, 2, null, new DateTimeImmutable(), null);
     }
 }
