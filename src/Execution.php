@@ -31,6 +31,9 @@ final readonly class Execution
 {
     private const string BLOCKED = ' Until someone settles it with resolve, no migration runs.';
 
+    /** The same, where `down` undoes the steps that ran. */
+    private const string UNDOABLE = ' Until down undoes that part, or someone settles it with resolve, no migration runs.';
+
     /** Which one it is. One that is undone needs no file. */
     private Attempt|MigrationFile $migration;
 
@@ -49,16 +52,19 @@ final readonly class Execution
     /**
      * Takes what to run. Nothing runs yet.
      *
-     * @param int          $batch the run that it is part of. For one that is undone, the one that applied it
-     * @param list<string> $flags as in {@see History::start()}
+     * @param int          $batch        the run that it is part of. For one that is undone, the one that applied it
+     * @param list<string> $flags        as in {@see History::start()}
+     * @param bool         $isProduction whether what ran of one that stops is there for a person to settle, and
+     *                                   `down` does not undo it
      */
     public function __construct(
         private Database $database,
         private History $history,
         private Retries $retries,
-        PlannedMigration|PlannedReversal $planned,
+        private PlannedMigration|PlannedReversal $planned,
         private int $batch,
-        private array $flags = []
+        private array $flags = [],
+        private bool $isProduction = true
     ) {
         $this->isUp = $planned instanceof PlannedMigration;
 
@@ -154,26 +160,59 @@ final readonly class Execution
                     throw new RuntimeException('It left a transaction open. It needs a COMMIT at its end.');
                 }
             } catch (Throwable $error) {
+                $reversal = null;
+
                 try {
-                    $state = $at === 0 && $this->retries->leftNothing($statement) ? State::Failed : State::Stopped;
+                    $isClean = $this->retries->leftNothing($statement);
+                    $state = $at === 0 && $isClean ? State::Failed : State::Stopped;
+                    $reversal = $isClean ? $this->reversalBefore($at) : null;
                     // Of a transaction that it left open, which the next one would commit.
                     $this->database->run('ROLLBACK');
-                    $this->retries->transaction(fn () => $this->history->finish($id, $at, $time(), $error, $state === State::Stopped));
+                    $this->retries->transaction(function () use ($id, $at, $time, $error, $state, $reversal): void {
+                        if ($reversal !== null) {
+                            $this->history->betweenSteps($id, $reversal, $this->flags);
+                        }
+
+                        $this->history->finish($id, $at, $time(), $error, $state === State::Stopped);
+                    });
                 } catch (Throwable) {
                     $state = State::Running;
                 }
 
+                $isUndoable = $state === State::Stopped && $reversal !== null && !$this->isProduction;
+
                 throw $this->failure($at, $state, match ($state) {
                     State::Failed => $this->nothing(),
-                    State::Stopped => "It failed, and a part of the migration is there, or can be. Before this statement, {$at} of {$total} ran." . self::BLOCKED,
+                    State::Stopped => 'It failed, and a part of the migration is there' . ($reversal === null ? ', or can be' : '') . ". Before this statement, {$at} of {$total} ran." . ($isUndoable ? self::UNDOABLE : self::BLOCKED),
                     State::Running => 'It failed or was cut short, and that could not be written to the history.' . self::BLOCKED,
-                }, $error);
+                }, $error, $isUndoable);
             }
 
             $this->write($at, State::Running, 'It ran, and that could not be written to the history.' . self::BLOCKED, fn () => $this->history->advance($id, $at + 1));
         }
 
         $this->write(null, State::Running, 'All of it ran, and that could not be written to the history.' . self::BLOCKED, fn () => $this->history->finish($id, $total, $time()));
+    }
+
+    /**
+     * What undoes the steps that ran before a statement that left nothing. Null when nothing does, when it is not
+     * the first statement of its step, and when the migration was being undone.
+     */
+    private function reversalBefore(int $at): ?Reversal
+    {
+        if (!$this->planned instanceof PlannedMigration || $at === 0 || $this->step($at) === $this->step($at - 1)) {
+            return null;
+        }
+
+        $reversal = $this->planned->reversalOf($this->step($at) - 1);
+
+        return $reversal->reason === null ? $reversal : null;
+    }
+
+    /** The step that a statement is of, counted from 1. */
+    private function step(int $at): int
+    {
+        return Arr::flatMap($this->steps, static fn (array $statements, int $index): array => Arr::map($statements, static fn (): int => $index + 1))[$at];
     }
 
     /**
@@ -219,20 +258,20 @@ final readonly class Execution
     /**
      * What to throw when it failed.
      *
-     * @param null|int $at the statement that it was at, counted from 0, or null when it was at none
+     * @param null|int $at         the statement that it was at, counted from 0, or null when it was at none
+     * @param bool     $isUndoable whether `down` undoes what is there of it
      */
-    private function failure(?int $at, ?State $state, string $what, Throwable $error): FailedMigrationException
+    private function failure(?int $at, ?State $state, string $what, Throwable $error, bool $isUndoable = false): FailedMigrationException
     {
         $where = $this->migration instanceof MigrationFile ? $this->migration->path : Printable::name($this->migration);
         $sql = '';
 
         if ($at !== null) {
-            $steps = Arr::flatMap($this->steps, static fn (array $statements, int $index): array => Arr::map($statements, static fn (): int => $index + 1));
-            $where .= ", step {$steps[$at]}" . ($this->isUp ? '' : ' of what undoes it');
+            $where .= ", step {$this->step($at)}" . ($this->isUp ? '' : ' of what undoes it');
             // With no value in it, since the log of a deploy is no place for one.
             $sql = "\n\n  " . Str::replace(Printable::text(Str::trunc(Str::trim($this->statements[$at]->sql), 1000)), "\n", "\n  ");
         }
 
-        return new FailedMigrationException("{$where}: {$what}{$sql}\n\n" . Printable::text($error->getMessage()), $this->migration, $state, $error);
+        return new FailedMigrationException("{$where}: {$what}{$sql}\n\n" . Printable::text($error->getMessage()), $this->migration, $state, $error, $isUndoable);
     }
 }

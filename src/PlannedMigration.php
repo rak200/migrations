@@ -81,7 +81,22 @@ final class PlannedMigration
     {
         return $this->reversal ??= $this->migration instanceof ReversibleMigration
             ? $this->undoneBy($this->rendered($this->migration->down(...), ' of down()'))
-            : $this->derived();
+            : $this->derived($this->steps);
+    }
+
+    /**
+     * What undoes only its first steps, where it stopped after them: what the builder of each gives, the last
+     * one first. With a `down()` of its own there is nothing, since that is for all of the migration.
+     *
+     * @internal
+     *
+     * @param int $steps how many of them
+     */
+    public function reversalOf(int $steps): Reversal
+    {
+        return $this->migration instanceof ReversibleMigration
+            ? new Reversal(reason: 'Its down() is for all of it.')
+            : $this->derived(Arr::slice($this->steps, 0, $steps));
     }
 
     /**
@@ -136,12 +151,16 @@ final class PlannedMigration
         };
     }
 
-    /** What the builders of its steps give to undo it, or why one gives nothing. */
-    private function derived(): Reversal
+    /**
+     * What the builders of some steps give to undo them, or why one gives nothing.
+     *
+     * @param list<PlannedStep> $ran from the first one of the migration on
+     */
+    private function derived(array $ran): Reversal
     {
         $steps = [];
 
-        foreach ($this->steps as $index => $step) {
+        foreach ($ran as $index => $step) {
             try {
                 $steps[] = $step->reverse($this->target);
             } catch (Throwable $error) {

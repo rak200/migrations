@@ -113,9 +113,10 @@ final readonly class Runner
                 $this->history->create();
                 $batch = $this->history->nextBatch();
                 $flags = Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}");
+                $isProduction = $this->policy->isProduction($this->database->environment);
 
                 foreach ($plan->migrations as $migration) {
-                    new Execution($this->database, $this->history, $this->retries, $migration, $batch, $flags)->run($this->say);
+                    new Execution($this->database, $this->history, $this->retries, $migration, $batch, $flags, $isProduction)->run($this->say);
                 }
             }
 

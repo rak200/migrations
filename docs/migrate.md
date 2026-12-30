@@ -76,7 +76,7 @@ What a failure leaves depends on whether the server can undo the migration:
 | A statement fails | all of it is undone, and the migration is pending again | the first: the same, unless it [can have left something](#what-can-leave-something). A later one: the ones before it stay, and it is `stopped` |
 | Nobody knows how it ended: the runner was killed, the connection was lost, or the history could not be written | the server undoes all of it. Only when the connection is lost as it ends can all of it be there, with its row | its row stays at `running`, and the next statement can have run too. It is `stopped` |
 
-What is `stopped` keeps every later run from starting, until someone [settles it](resolve.md). A statement that can have run is never run again by itself.
+What is `stopped` keeps every later run from starting, until someone [settles it](resolve.md). In an environment for development, `down` [can undo the steps that ran](down.md#one-that-stopped-halfway), and the message says so. A statement that can have run is never run again by itself.
 
 On MariaDB, a change to a table commits by itself. So write one change in each migration: then a failure leaves nothing.
 
@@ -164,6 +164,6 @@ Both throw:
 | `HistoryException`, `InvalidRecordException` | the [history](history.md#what-is-refused) cannot be read, or made |
 | `InvalidMigrationException` | a folder or the name of a file is [not what it has to be](migrations.md#folders) |
 
-And `migrate()` throws a `FailedMigrationException` when a migration fails. Its `$state` is what the history says of it: `State::Failed` when nothing of it is left, `State::Stopped` when something is, or can be, and `State::Running` when the history could not be written after it began. It is null when there may be no row of it: nothing ran, or the server undid all of it. Its `$migration` is the [`MigrationFile`](migrations.md#migrationfile), or the last [`Attempt`](history.md#attempt) of one that was [being undone](down.md#reverter). The error itself is in `getPrevious()`.
+And `migrate()` throws a `FailedMigrationException` when a migration fails. Its `$state` is what the history says of it: `State::Failed` when nothing of it is left, `State::Stopped` when something is, or can be, and `State::Running` when the history could not be written after it began. It is null when there may be no row of it: nothing ran, or the server undid all of it. Its `$isUndoable` is whether [`Reverter`](down.md#reverter) undoes [what is there of it](down.md#one-that-stopped-halfway). Its `$migration` is the [`MigrationFile`](migrations.md#migrationfile), or the last [`Attempt`](history.md#attempt) of one that was [being undone](down.md#reverter). The error itself is in `getPrevious()`.
 
 Two classes are internal, and can change in any release: `Execution`, which applies or undoes one migration and writes its row of the history (`run()`), and `TransactionlessTables`, which asks for the tables with no transactions and what leads to them (`names()`), and looks for these names in some statements (`areIn()`).

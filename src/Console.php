@@ -43,7 +43,7 @@ final readonly class Console
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
         'lint' => [null, [], 'Checks every migration for every server, and warns of what is risky. It exits 1 for an error.'],
         'migrate' => [null, ['--connection' => '<name>', '--dry-run' => null, '--lock-timeout' => '<limit>', '--allow-out-of-order' => '<versions>', '-v' => null], 'Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.'],
-        'down' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '--batch' => null, '--dry-run' => null, '--lock-timeout' => '<limit>', '-v' => null], 'Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.'],
+        'down' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '--batch' => null, '--dry-run' => null, '--lock-timeout' => '<limit>', '-v' => null], 'Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. In an environment for development, it also undoes what ran of one that stopped between two steps. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.'],
         'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
         'resolve' => [null, ['--connection' => '<name>', '--applied' => '<version>', '--rolled-back' => '<version>', '-v' => null], 'Shows what ran of a migration that stopped halfway, and exits 1 when there is one. With --applied=, it records that the database has a migration, and with --rolled-back= that it does not. None of its SQL runs. In production, only a person at a terminal can say so.'],
         'baseline' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '-v' => null], 'For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.'],
@@ -113,14 +113,17 @@ final readonly class Console
                 $isLocked => ['Another session has a lock that it needs. When that one ends, type this again:', $verb],
                 $error->state === State::Failed => ['When it is corrected, type this again:', $verb],
                 $error->state === null => ['This says what the history has of it:', 'status'],
+                $error->isUndoable => ['This undoes what is there of it:', 'down'],
                 default => ['This shows what ran of it, and how to settle it:', 'resolve'],
             };
             ($this->err)("{$error->getMessage()}\n\n{$what}\n\n  " . self::next($program, $next, $options) . "\n");
 
             // To type it again runs the same, whatever its file has by now.
-            if ($next === 'down' && !$isLocked) {
-                ($this->err)("\nWhat ran was recorded when the migration was applied. After you write or correct its down(), this records that one:\n\n  "
-                    . self::next($program, 'resolve', [...$options, '--applied=' . Printable::id($error->migration)]) . "\n");
+            if ($error->migration instanceof Attempt && $error->state === State::Failed && !$isLocked) {
+                [$what, $more] = $error->migration->isBetweenSteps()
+                    ? ['stopped. This shows it, and how to settle the migration by hand:', []]
+                    : ['was applied. After you write or correct its down(), this records that one:', ['--applied=' . Printable::id($error->migration)]];
+                ($this->err)("\nWhat ran was recorded when the migration {$what}\n\n  " . self::next($program, 'resolve', [...$options, ...$more]) . "\n");
             }
 
             return $isLocked ? ExitCode::Busy : ExitCode::Failed;
@@ -525,6 +528,7 @@ final readonly class Console
     {
         $status = Status::of($database, $policy);
         $isLockOff = new RunLock($database, $policy)->isOff;
+        $isProduction = $policy->isProduction($database->environment);
         $code = $status->isBusy ? ExitCode::Busy : ExitCode::Done;
         ($this->out)('-- ' . self::heading($database, $status));
 
@@ -541,13 +545,17 @@ final readonly class Console
             $id = Printable::id($migration->attempt);
             $next = static fn (string $option): string => self::next($program, 'resolve', [...$typed, "{$option}={$id}"]);
 
-            [$all, $nothing] = $migration->attempt->direction === Direction::Up
-                ? ['after you finish it by hand', 'after you undo it by hand']
-                : ['after you make again by hand what went', 'after you undo the rest by hand'];
+            [$all, $nothing] = match (true) {
+                $migration->attempt->direction === Direction::Up => ['after you finish it by hand', 'after you undo it by hand'],
+                // It had stopped before, so all of it never was there.
+                Arr::contains($migration->attempt->flags, Attempt::BETWEEN_STEPS) => ['after you finish it by hand', 'after you undo the rest by hand'],
+                default => ['after you make again by hand what went', 'after you undo the rest by hand'],
+            };
 
             // What to type is no SQL, and the rest can be saved to a file.
             ($this->out)(self::left($migration->attempt, $migration->file, $isLockOff));
-            ($this->err)("When the database has all of it, such as {$all}:\n\n  {$next('--applied')}\n\n"
+            ($this->err)(($isProduction || !$migration->attempt->isBetweenSteps() ? '' : "To undo what is there of it:\n\n  " . self::next($program, 'down', $typed) . "\n\n")
+                . "When the database has all of it, such as {$all}:\n\n  {$next('--applied')}\n\n"
                 . "When it has nothing of it, such as {$nothing}:\n\n  {$next('--rolled-back')}\n");
         }
 
@@ -587,7 +595,9 @@ final readonly class Console
      */
     private static function reversals(array $reversals): string
     {
-        return Str::join(Arr::map($reversals, static fn (PlannedReversal $planned): string => self::undoing(Printable::name($planned->attempt), $planned->reversal)));
+        return Str::join(Arr::map($reversals, static fn (PlannedReversal $planned): string => $planned->attempt->isBetweenSteps()
+            ? self::undoing(Printable::name($planned->attempt) . ' stopped halfway', $planned->reversal, 'what is there of it')
+            : self::undoing(Printable::name($planned->attempt), $planned->reversal)));
     }
 
     /**
@@ -724,11 +734,14 @@ final readonly class Console
     {
         $statements = $attempt->recorded->statements($attempt->direction);
         $difference = $file === null ? null : $attempt->recorded->compare($file);
+        $failed = 'This failed, and ' . ($attempt->isBetweenSteps() ? 'left nothing:' : 'can have left something:');
+        // While it was undone, that is what failed.
+        $reversal = $attempt->isBetweenSteps() && $attempt->direction === Direction::Up ? $attempt->recorded->reversal() : null;
 
         [$how, $doubt] = match (true) {
             $attempt->state === State::Running => [$isLockOff ? 'nothing says how it ended, or whether a run is at it still' : 'nothing says how it ended', 'This can have run too, or a part of it:'],
-            $attempt->errorCode === null => ['it failed', 'This failed, and can have left something:'],
-            default => ['it failed with the error ' . Printable::line($attempt->errorCode), 'This failed, and can have left something:'],
+            $attempt->errorCode === null => ['it failed', $failed],
+            default => ['it failed with the error ' . Printable::line($attempt->errorCode), $failed],
         };
 
         // In a transaction, each of those that ran can have left rows, and nothing else.
@@ -740,6 +753,7 @@ final readonly class Console
             . self::section('This ran:', Arr::slice($statements, 0, $ran))
             . self::section($doubt, Arr::slice($statements, $ran, $attempt->done + 1 - $ran))
             . self::section('This did not run:', Arr::slice($statements, $attempt->done + 1))
+            . ($reversal === null ? '' : self::section('This undoes what ran' . ($reversal->erases ? ', and can erase data' : '') . ':', $reversal->statements()))
             . match (true) {
                 $difference === null => '',
                 $difference->error !== null => "-- Its file gives no SQL now, and lint says why.\n\n",
@@ -750,14 +764,15 @@ final readonly class Console
     /**
      * What undoes a migration, as SQL with a comment.
      *
-     * @param string $by what says so
+     * @param string $by   what says so
+     * @param string $what how much of the migration
      */
-    private static function undoing(string $by, ?Reversal $reversal): string
+    private static function undoing(string $by, ?Reversal $reversal, string $what = 'it'): string
     {
         $statements = $reversal?->statements() ?? [];
 
         return $reversal !== null && $statements !== []
-            ? self::section("{$by}: this undoes it, " . self::place($reversal->inTransaction) . ($reversal->erases ? ', and can erase data' : '') . '.', $statements)
+            ? self::section("{$by}: this undoes {$what}, " . self::place($reversal->inTransaction) . ($reversal->erases ? ', and can erase data' : '') . '.', $statements)
             : "-- {$by}: " . ($reversal === null ? 'nothing undoes it' : 'there is nothing to undo') . ".\n\n";
     }
 

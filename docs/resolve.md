@@ -1,6 +1,6 @@
 # Settling a migration
 
-While a migration is [stopped halfway](migrate.md#in-a-transaction-or-not), no run starts, to apply or to undo anything. What is there of it, only a person can tell. `resolve` shows what ran, and records what the person says: that the database has all of the migration, or nothing of it.
+While a migration is [stopped halfway](migrate.md#in-a-transaction-or-not), no run starts, to apply or to undo anything, but for a `down` that [undoes what ran of it](down.md#one-that-stopped-halfway) in an environment for development. What is there of any other, only a person can tell. `resolve` shows what ran, and records what the person says: that the database has all of the migration, or nothing of it.
 
 It runs none of the SQL, and looks at no table. So finish the migration by hand, or undo it, and only then say so.
 
@@ -11,13 +11,16 @@ $ vendor/bin/migrations resolve --connection=production
 -- 20261218101500_add_plan_to_users stopped halfway: it failed with the error 1072.
 
 -- This ran:
-ALTER TABLE users ADD COLUMN plan_id INT;
+ALTER TABLE `users` ADD COLUMN `plan_id` INT NULL DEFAULT NULL;
 
--- This failed, and can have left something:
-CREATE INDEX users_plan ON users (plan);
+-- This failed, and left nothing:
+CREATE INDEX `users_plan` ON `users` (`plan`);
 
 -- This did not run:
 UPDATE users SET plan_id = 1;
+
+-- This undoes what ran, and can erase data:
+ALTER TABLE `users` DROP COLUMN `plan_id`;
 
 When the database has all of it, such as after you finish it by hand:
 
@@ -29,6 +32,8 @@ When it has nothing of it, such as after you undo it by hand:
 ```
 
 The SQL is what the [history](history.md) recorded, so it is there when the file is gone. When the file gives other SQL by now, such as after a correction, that is shown too.
+
+What undoes the steps that ran is there only where [`down` could run it](down.md#one-that-stopped-halfway) in an environment for development. Where it says `This failed, and can have left something`, look for that too, before anything is said.
 
 ## Which one to say
 
@@ -43,6 +48,8 @@ Correct the file first, when that is what failed. In the example the index is of
 
 Where both are as easy, undo it. The migration then runs whole, as it does on every other database.
 
+What was recorded to undo the steps that ran is not for all of the migration. So with `--applied=` and no file, nothing undoes it later.
+
 Each takes the version, or `blog/20261218101500` for the one of a module. Where the version is enough to tell which migration it is, the module can be left out.
 
 ### One that stopped while it was undone
@@ -51,6 +58,8 @@ A [`down`](down.md#when-it-fails) can stop halfway too. The SQL that is shown is
 
 - **`--rolled-back=`** when the database has nothing of the migration, such as after you undo the rest by hand. The next `migrate` applies it again.
 - **`--applied=`** when the database has all of it, such as after you make again by hand what went. The next `down` runs all that undoes it, from the first statement. That is what its file gives now, so correct its [`down()`](reversal.md#reversiblemigration) first, when that is what failed.
+
+When only a part of the migration was there before that `down`, the first of the two takes less work.
 
 ## In production
 

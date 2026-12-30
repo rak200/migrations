@@ -46,12 +46,13 @@ final readonly class Status
     /**
      * Compares the files with the attempts.
      *
-     * @param Target              $target   the server, for the migrations that are pending
-     * @param list<MigrationFile> $files    the migrations of the project
-     * @param list<Attempt>       $attempts the last attempt of each one, as {@see History::attempts()} gives them
-     * @param list<Rule>          $off      the rules that are off in the environment
-     * @param null|string         $doubt    why nothing says which of them the database has, as {@see History::doubt()} gives it
-     * @param list<Version>       $late     the versions of the late ones that may run
+     * @param Target              $target       the server, for the migrations that are pending
+     * @param list<MigrationFile> $files        the migrations of the project
+     * @param list<Attempt>       $attempts     the last attempt of each one, as {@see History::attempts()} gives them
+     * @param list<Rule>          $off          the rules that are off in the environment
+     * @param null|string         $doubt        why nothing says which of them the database has, as {@see History::doubt()} gives it
+     * @param list<Version>       $late         the versions of the late ones that may run
+     * @param bool                $isProduction whether `down` leaves what ran of one that stopped to a person
      *
      * @throws InvalidRecordException when what was recorded of one that ran cannot be read
      */
@@ -63,7 +64,8 @@ final readonly class Status
         /** Whether a run is going on, so that this can change at any moment. */
         public bool $isBusy = false,
         ?string $doubt = null,
-        array $late = []
+        array $late = [],
+        bool $isProduction = true
     ) {
         $key = static fn (Attempt|MigrationFile $migration): string => "{$migration->version}/{$migration->module}";
         $files = Arr::keyBy($files, $key);
@@ -78,7 +80,7 @@ final readonly class Status
             $attempt = $attempts[$key] ?? null;
 
             if ($attempt?->isHalfway() === true) {
-                $migrations[] = self::begun($file, $attempt, $isBusy, Arr::contains($off, Rule::OneRun));
+                $migrations[] = self::begun($file, $attempt, $isBusy, Arr::contains($off, Rule::OneRun), $isProduction);
             } elseif ($attempt?->isApplied() === true) {
                 $migrations[] = self::ran($file, $attempt);
             } elseif ($file !== null) {
@@ -140,7 +142,8 @@ final readonly class Status
             $policy->off($database->environment),
             $isBusy,
             $attempts === [] ? $history->doubt($files) : null,
-            $late
+            $late,
+            $policy->isProduction($database->environment)
         );
     }
 
@@ -179,34 +182,36 @@ final readonly class Status
      *
      * @internal
      *
-     * @param null|MigrationFile $file      its file, or null when it has none here
-     * @param bool               $isLockOff whether runs take no lock, so that nothing tells one that goes on
-     *                                      from one cut short
+     * @param null|MigrationFile $file         its file, or null when it has none here
+     * @param bool               $isLockOff    whether runs take no lock, so that nothing tells one that goes on
+     *                                         from one cut short
+     * @param bool               $isProduction whether `down` leaves what ran of it to a person
      */
-    public static function halfway(Attempt $attempt, ?MigrationFile $file, bool $isLockOff): string
+    public static function halfway(Attempt $attempt, ?MigrationFile $file, bool $isLockOff, bool $isProduction = true): string
     {
         [$how, $next] = $attempt->state === State::Running
-            ? [($isLockOff ? ', or a run is at it still, which nothing tells with Rule::OneRun off' : '') . ': it began at ' . Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC, and nothing says that it ended', 'have run too']
-            : [': it failed' . ($attempt->errorCode === null ? '' : ' with the error ' . Printable::line($attempt->errorCode)), 'have left something'];
+            ? [($isLockOff ? ', or a run is at it still, which nothing tells with Rule::OneRun off' : '') . ': it began at ' . Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC, and nothing says that it ended', 'can have run too']
+            : [': it failed' . ($attempt->errorCode === null ? '' : ' with the error ' . Printable::line($attempt->errorCode)), $attempt->isBetweenSteps() ? 'left nothing' : 'can have left something'];
 
         $left = match (true) {
             Arr::contains($attempt->flags, Attempt::ROLLED_BACK) => ', and all was rolled back but for rows in a table with no transactions',
-            $attempt->done < $attempt->total => ", and the next one can {$next}",
+            $attempt->done < $attempt->total => ", and the next one {$next}",
             default => '',
         };
 
         return Printable::name($file ?? $attempt) . ' stopped halfway' . ($attempt->direction === Direction::Down ? ', while it was undone' : '')
-            . "{$how}. It ran {$attempt->done} of {$attempt->total} statements{$left}. Until someone settles it with resolve, no migration runs.";
+            . "{$how}. It ran {$attempt->done} of {$attempt->total} statements{$left}. Until "
+            . ($attempt->isBetweenSteps() && !$isProduction ? 'down undoes what is there of it, or ' : '') . 'someone settles it with resolve, no migration runs.';
     }
 
     /** One that began, and of which nothing says that all of it ran, or none. */
-    private static function begun(?MigrationFile $file, Attempt $attempt, bool $isBusy, bool $isLockOff): MigrationStatus
+    private static function begun(?MigrationFile $file, Attempt $attempt, bool $isBusy, bool $isLockOff, bool $isProduction): MigrationStatus
     {
         $name = Printable::name($file ?? $attempt);
 
         return $isBusy && $attempt->state === State::Running
             ? new MigrationStatus(Standing::Running, $name, $file, $attempt)
-            : new MigrationStatus(Standing::Stopped, $name, $file, $attempt, self::halfway($attempt, $file, $isLockOff));
+            : new MigrationStatus(Standing::Stopped, $name, $file, $attempt, self::halfway($attempt, $file, $isLockOff, $isProduction));
     }
 
     /**

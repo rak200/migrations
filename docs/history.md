@@ -48,7 +48,7 @@ One row for each attempt to apply a migration, or to undo it. What a person says
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
-| `down_sql` | [what undoes it](reversal.md#reversal), as JSON too, or `NULL` when nothing does. In a row that undoes it, both are as they were when it was applied |
+| `down_sql` | [what undoes it](reversal.md#reversal), as JSON too, or `NULL` when nothing does. In a row that undoes it, both are as they were when it was applied. With `between steps` in its `flags`, it is what undoes the steps that ran, and those alone |
 | `touched` | `NULL`, for a later release |
 | `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
 | `statements_total`, `statements_done` | how many statements there are to run, which in a `down` are those that undo the migration, and how many of them ran |
@@ -56,7 +56,7 @@ One row for each attempt to apply a migration, or to undo it. What a person says
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |
 | `db_user`, `os_user`, `host` | the user of the database, the one of the system, and the machine |
 | `code_version` | the version of the project's code, when the policy has a [`codeVersion()`](policy.md#policy) |
-| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve` or `baseline`, for what [a person said](resolve.md) with one of the two, and `in a transaction`, for one that stopped in one: what ran of it was rolled back, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
+| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve` or `baseline`, for what [a person said](resolve.md) with one of the two, and `in a transaction`, for one that stopped in one: what ran of it was rolled back, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions). And `between steps`, for one that stopped between two of its steps, where [something undoes the ones that ran](down.md#one-that-stopped-halfway), and for each attempt to undo these |
 
 The message of an error is not there, since it can have the values of a row in it. The values that a migration writes are, so customers' data and passwords do not belong in one.
 
@@ -98,7 +98,8 @@ In a transaction, a row goes when what ran is undone. `advance()` and `finish()`
 | `$startedAt`, `$finishedAt` | when, in UTC. The second is null while it runs |
 | `$flags` | as in the table |
 | `isApplied()` | whether the database has the migration: it was applied, and not undone since |
-| `isHalfway()` | whether it began, and nothing says that all of it ran, or none |
+| `isHalfway()` | whether a part of the migration can be there: a run is at it, or it stopped halfway |
+| `isBetweenSteps()` | whether it is there as far as some of its steps, and `$recorded` has [what undoes these](down.md#one-that-stopped-halfway) |
 
 ## What is refused
 
@@ -112,4 +113,4 @@ Each of these is a `HistoryException`, and nothing runs:
 
 What is shown of a history has its control characters written as their codes, such as `\u{1B}`: anyone who can write to the table could otherwise hide a line from the person who reads it in a terminal.
 
-Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()`, `name()` and `id()` write those codes. So are `doubt()` and `lacksTablesOf()`, of a `History`, which say why nobody can tell what the database has when the history says nothing, and whether it has no table where a migration makes one, and `run()`, of a [`Database`](connection.md#database).
+Two classes are internal, and can change in any release: `HistoryTable`, which makes the table (`create()`), says whether it is there (`exists()`), whether the database has no other (`isAlone()`), whether it has some that no history tells of (`hasOlderTables()`), whether some are where a new one would go (`hasTables()`), and which other histories it has (`others()`), and `Printable`, whose `text()`, `line()`, `name()` and `id()` write those codes. So are three methods of a `History`: `doubt()` and `lacksTablesOf()`, which say why nobody can tell what the database has when the history says nothing, and whether it has no table where a migration makes one, and `betweenSteps()`, which records what undoes the steps that ran. And so is `run()`, of a [`Database`](connection.md#database).

@@ -6,6 +6,7 @@ namespace Rak200\Migrations\Exception;
 
 use Rak200\Migrations\Attempt;
 use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\Reverter;
 use Rak200\Migrations\State;
 use RuntimeException;
 use Throwable;
@@ -28,7 +29,12 @@ final class FailedMigrationException extends RuntimeException
          * there, or can be. Running when the history could not be written, and null when it says nothing of it.
          */
         public readonly ?State $state,
-        Throwable $previous
+        Throwable $previous,
+        /**
+         * Whether a {@see Reverter} undoes what is there of it: it stopped between two steps, something undoes
+         * each of the ones that ran, and the environment is for development.
+         */
+        public readonly bool $isUndoable = false
     ) {
         parent::__construct($message, previous: $previous);
     }

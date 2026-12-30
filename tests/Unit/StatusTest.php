@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Attempt;
 use Rak200\Migrations\Connection;
@@ -31,6 +32,7 @@ use Rak200\SqlBuilder\Dialect\MariaDb\MariaDbDialect;
 use function array_filter;
 use function array_map;
 use function count;
+use function str_contains;
 use function str_starts_with;
 
 /**
@@ -382,6 +384,40 @@ final class StatusTest extends TestCase
         yield 'no run is undoing it' => [State::Running, 1, null, false, [Rule::OneRun], 'stopped', ', while it was undone, or a run is at it still, which nothing tells with Rule::OneRun off: it began at 2026-12-26 14:18 UTC, and nothing says that it ended. It ran 1 of 3 statements, and the next one can have run too.', [], Direction::Down];
 
         yield 'undoing it failed' => [State::Stopped, 1, '1451', false, [], 'stopped', ', while it was undone: it failed with the error 1451. It ran 1 of 3 statements, and the next one can have left something.', [], Direction::Down];
+
+        yield 'it failed between two steps' => [State::Stopped, 1, '1072', false, [], 'stopped', ': it failed with the error 1072. It ran 1 of 3 statements, and the next one left nothing.', ['between steps']];
+
+        yield 'undoing the steps that ran undid none' => [State::Failed, 0, '1051', false, [], 'stopped', ', while it was undone: it failed with the error 1051. It ran 0 of 3 statements, and the next one left nothing.', ['between steps'], Direction::Down];
+
+        yield 'undoing them stopped' => [State::Stopped, 1, '1051', false, [], 'stopped', ', while it was undone: it failed with the error 1051. It ran 1 of 3 statements, and the next one can have left something.', ['between steps'], Direction::Down];
+    }
+
+    /** @param list<string> $flags */
+    #[TestWith([State::Stopped, Direction::Up, ['between steps'], true])]
+    #[TestWith([State::Failed, Direction::Down, ['between steps'], true])]
+    #[TestWith([State::Stopped, Direction::Down, ['between steps'], false])]
+    #[TestWith([State::Stopped, Direction::Up, [], false])]
+    public function testInDevelopmentDownUndoesWhatStoppedBetweenTwoSteps(State $state, Direction $direction, array $flags, bool $isUndone): void
+    {
+        $file = $this->file(0, 'a');
+        $attempt = self::ran($file, $state, $direction, done: 1, total: 3, flags: $flags);
+
+        $error = new Status(self::target(), [$file], [$attempt], isProduction: false)->errors[0] ?? '';
+
+        $this->assertStringEndsWith($isUndone ? 'Until down undoes what is there of it, or someone settles it with resolve, no migration runs.' : '. Until someone settles it with resolve, no migration runs.', $error);
+        $this->assertSame($error, Status::halfway($attempt, $file, false, false));
+        $this->assertStringEndsWith('. Until someone settles it with resolve, no migration runs.', Status::halfway($attempt, $file, false), 'Without that said, it is production.');
+    }
+
+    public function testThePolicySaysWhetherItIsProduction(): void
+    {
+        $answers = ['SELECT table_comment' => 'rak200/migrations, format 1', 'SELECT l.' => [], 'SELECT h.*' => [self::row(['state' => 'stopped', 'flags' => '["between steps"]'])]];
+
+        foreach (['other' => false, 'test' => true] as $environment => $isUndone) {
+            [$database, $policy] = $this->database($answers, static fn (Policy $policy): Policy => $policy->development($environment));
+
+            $this->assertSame($isUndone, str_contains(Status::of($database, $policy)->errors[0] ?? '', 'Until down undoes what is there of it, or '));
+        }
     }
 
     /** For the other commands that do not go on with it, and may not have read its file. */

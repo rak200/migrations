@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use PDOException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Attempt;
 use Rak200\Migrations\Connection;
@@ -37,6 +38,8 @@ use Rak200\SqlBuilder\Dialect\Postgres\PostgresDialect;
 
 use function array_map;
 use function array_reverse;
+use function array_slice;
+use function count;
 use function preg_match;
 use function preg_replace;
 use function rtrim;
@@ -66,6 +69,12 @@ final class ExecutionTest extends TestCase
     private const array NOTHING = ['up' => 'It failed, and nothing of the migration is left.', 'down' => 'It failed, and nothing was undone.'];
 
     private const string BLOCKED = ' Until someone settles it with resolve, no migration runs.';
+
+    /** The first steps of a migration, which their builders undo. */
+    private const string STEPS = "yield Table::alter('a')->renameTo('b'); yield new RawSql(mariadb: [], pgsql: 'SELECT 1'); yield Table::create('c')->column(Column::create('id', DataType::Int)); ";
+
+    /** What is recorded to undo these, the last one first. */
+    private const string UNDOES = '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"DROP TABLE `c`","parameters":[]}],[],[{"sql":"ALTER TABLE `b` RENAME TO `a`","parameters":[]}]]}';
 
     private TemporaryFolder $folder;
 
@@ -212,7 +221,7 @@ final class ExecutionTest extends TestCase
 
         $sql = $step === null ? '' : "\n\n  INSERT INTO `" . ($step === 1 ? 'a' : 'b') . '` (`id`) VALUES (?)';
         $this->assertSame([self::place($planned, $step) . ": {$what}{$sql}\n\nIt failed.", $state], [$error->getMessage(), $error->state]);
-        $this->assertSame($planned instanceof PlannedMigration ? $planned->file : $planned->attempt, $error->migration);
+        $this->assertSame([$planned instanceof PlannedMigration ? $planned->file : $planned->attempt, false], [$error->migration, $error->isUndoable]);
         $this->assertSame(['set', ...$ran], $this->ran());
         $this->assertSame("20260101000000_a\n", $this->said);
     }
@@ -313,6 +322,83 @@ final class ExecutionTest extends TestCase
 
             yield "{$direction->value}, after all of them ran" => [$direction, ['UPDATE `app`.`migrations_history` SET state = ' => $lost], null, 'All of it ran, and that could not be written to the history.' . self::BLOCKED, State::Running, [...$first, ...$rest, 'BEGIN', 'finish done 3', 'ROLLBACK']];
         }
+    }
+
+    /**
+     * Whatever can be done with it, the history has what undoes the steps that ran.
+     *
+     * @param string $step the one that fails
+     */
+    #[TestWith(["yield new RawSql(['ALTER TABLE d FORCE', 'ALTER TABLE e FORCE']);", 'ALTER TABLE d', 'ALTER TABLE d FORCE'])]
+    #[TestWith(["yield Insert::create()->into('d')->columns('id')->values(1);", 'INSERT INTO `d`', 'INSERT INTO `d` (`id`) VALUES (?)'])]
+    public function testWhenItStopsBetweenTwoStepsTheOnesThatRanCanBeUndone(string $step, string $start, string $sql): void
+    {
+        $planned = $this->planned(Direction::Up, self::STEPS . $step);
+        $total = count($planned instanceof PlannedMigration ? $planned->statements() : []);
+        $answers = [$start => FakePdo::error(...self::MISSING)];
+        $said = ": It failed, and a part of the migration is there. Before this statement, 2 of {$total} ran.";
+
+        $error = $this->failure($planned, $answers, ['more'], isDevelopment: true);
+        $this->assertSame([self::place($planned, 4) . "{$said} Until down undoes that part, or someone settles it with resolve, no migration runs.\n\n  {$sql}\n\nIt failed.", State::Stopped, true], [$error->getMessage(), $error->state, $error->isUndoable]);
+        $this->assertSame([[self::UNDOES, '["RightDatabase off","more","between steps"]', 7, 'running']], $this->between());
+        // Both at once, so that no one stopped with what undoes all of it.
+        $this->assertSame(['BEGIN', 'between steps', 'finish stopped 2 1146', 'COMMIT'], array_slice($this->ran(), -4));
+
+        $error = $this->failure($planned, $answers, ['more']);
+        $this->assertSame([self::place($planned, 4) . $said . self::BLOCKED . "\n\n  {$sql}\n\nIt failed.", State::Stopped, false], [$error->getMessage(), $error->state, $error->isUndoable]);
+        $this->assertSame([[self::UNDOES, '["RightDatabase off","more","between steps"]', 7, 'running']], $this->between());
+    }
+
+    /**
+     * @param array<string, Answer|Closure(): Answer> $answers what fails
+     * @param int                                     $done    how many ran before it
+     */
+    #[DataProvider('unclear')]
+    public function testWhereItStoppedElsewhereAPersonHasToSettleIt(string $body, array $answers, int $done, ?string $down = null, Direction $direction = Direction::Up): void
+    {
+        $planned = $down === null
+            ? $this->planned($direction, $body)
+            : new PlannedMigration($this->folder->migration($body, '20260101000000_a.php', down: $down), self::target());
+
+        $error = $this->failure($planned, $answers, isDevelopment: true);
+
+        $this->assertSame([State::Stopped, false], [$error->state, $error->isUndoable]);
+        $this->assertMatchesRegularExpression("~: It failed, and a part of the migration is there, or can be\\. Before this statement, {$done} of \\d ran\\." . self::BLOCKED . "\n~", $error->getMessage());
+        $this->assertSame([], $this->between());
+        $this->assertSame(['BEGIN', "finish stopped {$done} 1146", 'COMMIT'], array_slice($this->ran(), -3));
+    }
+
+    /** @return iterable<string, array{0: string, 1: array<string, Answer>, 2: int, 3?: ?string, 4?: Direction}> */
+    public static function unclear(): iterable
+    {
+        $missing = FakePdo::error(...self::MISSING);
+        $fails = ['ALTER TABLE d' => $missing];
+
+        yield 'at a statement that can have left something' => [self::STEPS . "yield new RawSql('CALL p()');", ['CALL' => $missing], 2];
+
+        yield 'at one that left rows' => [self::STEPS . "yield Insert::create()->into('d')->columns('id')->values(1);", ['INSERT INTO `d`' => $missing, 'SHOW WARNINGS' => [['Code' => 1196]]], 2];
+
+        yield 'inside a step' => [self::STEPS . "yield new RawSql(['ALTER TABLE e FORCE', 'ALTER TABLE d FORCE']);", $fails, 3];
+
+        yield 'after a step that does not say what undoes it' => [self::STEPS . "yield new RawSql('ALTER TABLE e FORCE'); yield new RawSql('ALTER TABLE d FORCE');", $fails, 3];
+
+        yield 'with a down() of its own' => [self::STEPS . "yield new RawSql('ALTER TABLE d FORCE');", $fails, 2, "yield Table::drop('c'); yield Table::alter('b')->renameTo('a');"];
+
+        yield 'while it was undone' => [self::STEPS . "yield new RawSql('ALTER TABLE d FORCE');", $fails, 2, null, Direction::Down];
+    }
+
+    /** @param string $change what cannot be written of it */
+    #[TestWith(['down_sql'])]
+    #[TestWith(['state'])]
+    public function testWhenItsStopCannotBeWrittenNothingIsUndoable(string $change): void
+    {
+        $planned = $this->planned(Direction::Up, self::STEPS . "yield new RawSql('ALTER TABLE d FORCE');");
+
+        $error = $this->failure($planned, ['ALTER TABLE d' => FakePdo::error(...self::MISSING), "UPDATE `app`.`migrations_history` SET {$change} = " => FakePdo::error(...self::LOST)], isDevelopment: true);
+
+        $this->assertSame([State::Running, false], [$error->state, $error->isUndoable]);
+        $this->assertStringContainsString(': It failed or was cut short, and that could not be written to the history.' . self::BLOCKED, $error->getMessage());
+        $this->assertSame('ROLLBACK', array_slice($this->ran(), -1)[0]);
     }
 
     #[DataProvider('directions')]
@@ -501,7 +587,7 @@ final class ExecutionTest extends TestCase
      * @param array<string, Answer|Closure(): Answer> $answers
      * @param list<string>                            $flags
      */
-    private function execute(PlannedMigration|PlannedReversal $planned, array $answers = [], array $flags = [], Engine $engine = Engine::MariaDB): void
+    private function execute(PlannedMigration|PlannedReversal $planned, array $answers = [], array $flags = [], Engine $engine = Engine::MariaDB, bool $isDevelopment = false): void
     {
         $answers += [
             'SELECT t.table_name' => [],
@@ -524,7 +610,11 @@ final class ExecutionTest extends TestCase
             $this->pauses[] = $seconds;
         });
 
-        new Execution($database, new History($database, $policy), $retries, $planned, 3, $flags)->run(function (string $text): void {
+        $history = new History($database, $policy);
+        $execution = $isDevelopment
+            ? new Execution($database, $history, $retries, $planned, 3, $flags, false)
+            : new Execution($database, $history, $retries, $planned, 3, $flags);
+        $execution->run(function (string $text): void {
             $this->said .= $text;
         });
     }
@@ -535,15 +625,29 @@ final class ExecutionTest extends TestCase
      * @param array<string, Answer|Closure(): Answer> $answers what fails
      * @param list<string>                            $flags
      */
-    private function failure(PlannedMigration|PlannedReversal $planned, array $answers, array $flags = []): FailedMigrationException
+    private function failure(PlannedMigration|PlannedReversal $planned, array $answers, array $flags = [], bool $isDevelopment = false): FailedMigrationException
     {
         try {
-            $this->execute($planned, $answers, $flags);
+            $this->execute($planned, $answers, $flags, isDevelopment: $isDevelopment);
         } catch (FailedMigrationException $error) {
             return $error;
         }
 
         $this->fail('It did not fail.');
+    }
+
+    /** @return list<list<null|int|string>> what it wrote of each one that stopped between two steps: what undoes these, the flags, and which row it is */
+    private function between(): array
+    {
+        $parts = [];
+
+        foreach ($this->pdo->ran as [$sql, $values]) {
+            if (str_starts_with($sql, 'UPDATE `app`.`migrations_history` SET down_sql = ')) {
+                $parts[] = $values;
+            }
+        }
+
+        return $parts;
     }
 
     /** @return list<null|int|string> the flags of each row that it added */
@@ -576,6 +680,7 @@ final class ExecutionTest extends TestCase
                 str_starts_with($sql, 'SET NAMES'), str_starts_with($sql, 'SELECT set_config') => 'set',
                 preg_match('~^INSERT INTO \S+history\W~', $sql) === 1 => "start {$values[3]} in run {$values[5]}",
                 preg_match('~^UPDATE \S+history\W SET statements_done~', $sql) === 1 => "advance {$values[0]}",
+                preg_match('~^UPDATE \S+history\W SET down_sql~', $sql) === 1 => 'between steps',
                 preg_match('~^UPDATE \S+history\W SET state~', $sql) === 1 => rtrim("finish {$values[0]} {$values[1]} {$values[3]}"),
                 str_starts_with($sql, 'SHOW WARNINGS') => 'warnings',
                 str_starts_with($sql, 'SELECT '), str_starts_with($sql, 'USE ') => null,

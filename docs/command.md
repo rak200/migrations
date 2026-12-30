@@ -77,7 +77,7 @@ vendor/bin/migrations down
 vendor/bin/migrations down --connection=production --to=20261217090000
 ```
 
-It undoes the last migration that was applied, with what was recorded then. With `--batch` it undoes all that the last run applied, and with `--to=` all that was applied after a version, or everything with `--to=none`. A person at a terminal is asked first, and in [production](down.md#in-production) nothing that can erase data is undone. [What it refuses](down.md#what-is-refused), and what a failure leaves, is on a page of its own.
+It undoes the last migration that was applied, with what was recorded then. With `--batch` it undoes all that the last run applied, and with `--to=` all that was applied after a version, or everything with `--to=none`. A person at a terminal is asked first, and in [production](down.md#in-production) nothing that can erase data is undone. In an environment for development, it also undoes what ran of one that [stopped halfway](down.md#one-that-stopped-halfway). [What it refuses](down.md#what-is-refused), and what a failure leaves, is on a page of its own.
 
 With `--dry-run`, it prints the SQL that would run, and runs nothing. `--connection=` and `-v` are as in [`status`](#status), and `--lock-timeout=` is as in `migrate`.
 
@@ -100,7 +100,7 @@ vendor/bin/migrations resolve --connection=production
 vendor/bin/migrations resolve --connection=production --applied=20261218101500
 ```
 
-Alone, it shows what ran of a migration that stopped halfway, what failed and what did not run. With `--applied=` or `--rolled-back=`, it records that the database has a migration, or that it does not, and runs nothing. [Which one to say](resolve.md#which-one-to-say), and what else it is for, is on a page of its own.
+Alone, it shows what ran of a migration that stopped halfway, what failed, what did not run, and what undoes the steps that ran, where that is known. With `--applied=` or `--rolled-back=`, it records that the database has a migration, or that it does not, and runs nothing. [Which one to say](resolve.md#which-one-to-say), and what else it is for, is on a page of its own.
 
 `--connection=` and `-v` are as in [`status`](#status).
 

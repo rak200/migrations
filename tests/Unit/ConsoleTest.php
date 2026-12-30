@@ -28,6 +28,7 @@ use function array_slice;
 use function array_values;
 use function chdir;
 use function count;
+use function explode;
 use function file_get_contents;
 use function getcwd;
 use function getmypid;
@@ -59,7 +60,7 @@ final class ConsoleTest extends TestCase
             Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.
 
         bin/migrations down [--connection=<name>] [--to=<version|none>] [--batch] [--dry-run] [--lock-timeout=<limit>] [-v] [--config=<file>]
-            Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.
+            Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. In an environment for development, it also undoes what ran of one that stopped between two steps. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.
 
         bin/migrations status [--connection=<name>] [--check] [-v] [--config=<file>]
             Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.
@@ -649,6 +650,30 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve\n", $err);
     }
 
+    /** Whatever the statement failed with, a lock included. */
+    #[TestWith(["FakePdo::error('42S02', 1146)"])]
+    #[TestWith(["FakePdo::error('HY000', 1205)"])]
+    public function testInDevelopmentMigrateSaysThatDownUndoesWhatIsThere(string $error): void
+    {
+        $path = $this->folder->migration("yield Table::create('a')->column(Column::create('id', DataType::Int)); yield new RawSql('ALTER TABLE b FORCE');", 'migrations/20260101000000_a.php')->path;
+        $this->connections(['test' => self::database([], more: "'ALTER TABLE b' => {$error}, " . self::RUN)], '->development("production")');
+
+        [$code, , $err] = $this->type('migrate', '--connection=test', '--lock-timeout=9s', '--allow-out-of-order=20260101000000', '--config=migrations.php');
+
+        $this->assertSame([ExitCode::Failed, <<<TEXT
+            {$path}, step 2: It failed, and a part of the migration is there. Before this statement, 1 of 2 ran. Until down undoes that part, or someone settles it with resolve, no migration runs.
+
+              ALTER TABLE b FORCE
+
+            It failed.
+
+            This undoes what is there of it:
+
+              bin/migrations down --connection=test --lock-timeout=9s --config=migrations.php
+
+            TEXT], [$code, $err]);
+    }
+
     /**
      * @param list<string> $typed
      * @param list<string> $names of what it undoes, in that order
@@ -721,6 +746,23 @@ final class ConsoleTest extends TestCase
         yield 'in development' => ['->development("production")', [], "{$last}To undo: 1."];
 
         yield 'in production, where the rule against erasing is off' => ['->turnOff(Rule::NoDrop)', ['--to=none'], "{$last}{$rest}To undo: 3."];
+    }
+
+    public function testAPersonSeesOfWhichOneOnlyAPartIsThere(): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $rows = [
+            self::row($this->folder->migration($body, 'then/20260101000000_a.php', down: 'return [];')),
+            self::row($this->folder->migration($body, 'then/20260102000000_b.php', down: "yield new RawSql('DROP TABLE b');"), ['state' => 'stopped', 'flags' => '["between steps"]']),
+        ];
+        $this->folder->mkdir('migrations');
+        $this->connections(['default' => self::database($rows, more: self::RUN)], '->development("production")');
+        $shown = "-- 20260102000000_b stopped halfway: this undoes what is there of it, outside a transaction, and can erase data.\nDROP TABLE b;\n\n-- 20260101000000_a: there is nothing to undo.\n\n";
+
+        $this->assertSame([ExitCode::Done, "-- db-1/app, production\n\n{$shown}-- To undo: 2. Nothing ran.\n", ''], $this->type('down', '--to=none', '--dry-run'));
+
+        $this->read = static fn (): string => 'no';
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", "{$shown}To undo: 2.\n\nUndo them in db-1/app, production? Type yes: \nNobody said yes, so nothing was undone.\n"], $this->type('down', '--to=none'));
     }
 
     public function testInProductionWithNoTerminalNothingIsUndone(): void
@@ -930,6 +972,24 @@ final class ConsoleTest extends TestCase
         yield 'nothing, as its row could not be written' => [$one, "'INSERT INTO `app`.`migrations_history`' => {$missing}, ", ': Nothing of it ran, since the history could not be written.', "This says what the history has of it:\n\n  bin/migrations status --connection=test --config=migrations.php", ExitCode::Failed];
     }
 
+    /** Its file gives what undoes all of it, so that is not what to record. */
+    public function testDownSaysHowElseToSettleOneThatStoppedWhenItFails(): void
+    {
+        $this->folder->mkdir('migrations');
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_a.php', down: "yield new RawSql('ALTER TABLE b FORCE');"), ['state' => 'stopped', 'flags' => '["between steps"]']);
+        $again = "type this again:\n\n  bin/migrations down --connection=test --batch\n";
+
+        $end = function (string $error) use ($ran): array {
+            $this->connections(['test' => self::database([$ran], more: "'ALTER TABLE b' => {$error}, " . self::RUN)], '->development("production")');
+            [$code, , $err] = $this->type('down', '--connection=test', '--batch');
+
+            return [$code, explode("\n\nIt failed.\n\n", $err)[1] ?? $err];
+        };
+
+        $this->assertSame([ExitCode::Failed, "When it is corrected, {$again}\nWhat ran was recorded when the migration stopped. This shows it, and how to settle the migration by hand:\n\n  bin/migrations resolve --connection=test\n"], $end("FakePdo::error('42S02', 1146)"));
+        $this->assertSame([ExitCode::Busy, "Another session has a lock that it needs. When that one ends, {$again}"], $end("FakePdo::error('HY000', 1205)"));
+    }
+
     public function testStatusSaysWhereEachMigrationStands(): void
     {
         $ran = [
@@ -1074,6 +1134,17 @@ final class ConsoleTest extends TestCase
 
         yield 'at the end of a transaction' => [['statements_done' => 3, 'flags' => '["in a transaction"]'], self::THREE, "it failed.\n\n-- This was rolled back, but for rows in a table with no transactions:\nSELECT 1;\nSELECT '\\u{1B}[2K';\nSELECT 3;\n\n"];
 
+        $between = $error + ['flags' => '["between steps"]'];
+        $clean = "it failed with the error 1072.\n\n-- This ran:\nSELECT 1;\n\n-- This failed, and left nothing:\nSELECT '\\u{1B}[2K';\n\n-- This did not run:\nSELECT 3;\n\n";
+
+        yield 'between two steps' => [$between + ['down_sql' => '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 5","parameters":[]}],[{"sql":"SELECT 4","parameters":[]}]]}'], self::THREE, "{$clean}-- This undoes what ran, and can erase data:\nSELECT 5;\nSELECT 4;\n\n"];
+
+        yield 'between two steps, where nothing is erased, with its file corrected' => [
+            $between + ['down_sql' => '{"format":1,"transaction":false,"erases":false,"steps":[[{"sql":"SELECT 4","parameters":[]}]]}'],
+            "yield new RawSql(['SELECT 1', 'SELECT 2', 'SELECT 3']);",
+            "{$clean}-- This undoes what ran:\nSELECT 4;\n\n-- Its file does not give this any more:\nSELECT '\\u{1B}[2K';\n\n-- Its file gives this now:\nSELECT 2;\n\n",
+        ];
+
         yield 'with its file gone' => [$error, null, $failed];
 
         yield 'with its file corrected' => [$error, "yield new RawSql(['SELECT 1', 'SELECT 2', 'SELECT 3']);", "{$failed}-- Its file does not give this any more:\nSELECT '\\u{1B}[2K';\n\n-- Its file gives this now:\nSELECT 2;\n\n"];
@@ -1106,6 +1177,42 @@ final class ConsoleTest extends TestCase
 
         $this->read = static fn (): string => 'no';
         $this->assertStringStartsWith("{$left}After this, the next run applies all of it again, from the first statement. ", $this->type('resolve', '--rolled-back=20260101000000')[2]);
+    }
+
+    /**
+     * @param array<string, int|string> $changes what the history has of it
+     * @param string                    $shown   what comes after its name
+     * @param bool                      $isDown  whether `down` undoes what is there of it
+     */
+    #[DataProvider('partial')]
+    public function testInDevelopmentResolveShowsDownToo(array $changes, string $shown, bool $isDown, string $nothing): void
+    {
+        $file = $this->folder->migration("yield new RawSql('SELECT 1'); yield new RawSql('SELECT 2');", 'migrations/20260101000000_a.php', down: "yield new RawSql(['SELECT 3', 'SELECT 4']);");
+        $row = self::row($file, $changes + ['statements_total' => 2, 'flags' => '["between steps"]']);
+        $this->connections(['test' => self::database([$row])], '->development("production")');
+        $down = $isDown ? "To undo what is there of it:\n\n  bin/migrations down --connection=test\n\n" : '';
+
+        $this->assertSame([ExitCode::Failed, "-- db-1/app, production\n\n-- 20260101000000_a stopped halfway{$shown}\n\n", <<<TEXT
+            {$down}When the database has all of it, such as after you finish it by hand:
+
+              bin/migrations resolve --connection=test --applied=20260101000000
+
+            When it has nothing of it, such as after you undo {$nothing} by hand:
+
+              bin/migrations resolve --connection=test --rolled-back=20260101000000
+
+            TEXT], $this->type('resolve', '--connection=test'));
+    }
+
+    /** @return iterable<string, array{array<string, int|string>, string, bool, string}> */
+    public static function partial(): iterable
+    {
+        yield 'it stopped' => [['state' => 'stopped'], ": it failed.\n\n-- This ran:\nSELECT 1;\n\n-- This failed, and left nothing:\nSELECT 2;\n\n-- This undoes what ran, and can erase data:\nSELECT 3;\nSELECT 4;", true, 'it'];
+
+        // What undoes it is what failed, so it is there once.
+        yield 'nothing of that was undone' => [['direction' => 'down', 'state' => 'failed', 'statements_done' => 0], ", while it was undone: it failed.\n\n-- This failed, and left nothing:\nSELECT 3;\n\n-- This did not run:\nSELECT 4;", true, 'the rest'];
+
+        yield 'a part of that was undone' => [['direction' => 'down', 'state' => 'stopped'], ", while it was undone: it failed.\n\n-- This ran:\nSELECT 3;\n\n-- This failed, and can have left something:\nSELECT 4;", false, 'the rest'];
     }
 
     public function testResolveShowsEachOneThatStoppedAndNoOther(): void

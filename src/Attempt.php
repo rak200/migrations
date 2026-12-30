@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use DateTimeImmutable;
+use Rak200\Utils\Arr;
 
 /**
  * An attempt to apply a migration, or to undo it, as the {@see History} holds it.
@@ -38,6 +39,14 @@ final readonly class Attempt
      */
     public const string ROLLED_BACK = 'in a transaction';
 
+    /**
+     * The flag of one that stopped between two steps, and of each attempt to undo that. What undoes it, as it
+     * is recorded there, is only for the steps that ran.
+     *
+     * @internal
+     */
+    public const string BETWEEN_STEPS = 'between steps';
+
     /** Takes what a row of the history holds. */
     public function __construct(
         /** Its number in the history. A later attempt has a higher one. */
@@ -57,6 +66,8 @@ final readonly class Attempt
         /**
          * What applies the migration and what undoes it, as they were when it was applied, in an attempt to
          * undo it too. It tells whether the file changed since.
+         *
+         * Of one that stopped between two steps, what undoes it is only for the ones that ran.
          */
         public RecordedMigration $recorded,
         /** How many statements it has: the ones that apply the migration, or the ones that undo it. */
@@ -71,8 +82,8 @@ final readonly class Attempt
         public ?DateTimeImmutable $finishedAt,
         /**
          * What else there is to know of it: what the run was given that changes what it may do, such as
-         * `NoDrop off`, `in a transaction` for one that stopped in one, and `resolve` or `baseline` for one
-         * that a person recorded.
+         * `NoDrop off`, `in a transaction` or `between steps` for where it stopped, and `resolve` or
+         * `baseline` for one that a person recorded.
          *
          * @var list<string>
          */
@@ -82,7 +93,7 @@ final readonly class Attempt
     /** Whether the database has the migration: it was applied, and not undone since. */
     public function isApplied(): bool
     {
-        return $this->state === match ($this->direction) {
+        return !Arr::contains($this->flags, self::BETWEEN_STEPS) && $this->state === match ($this->direction) {
             Direction::Up => State::Done,
             // It left nothing, so it undid nothing.
             Direction::Down => State::Failed,
@@ -90,10 +101,23 @@ final readonly class Attempt
     }
 
     /**
-     * Whether it began, and nothing says that all of it ran, or none: a run is at it, or it stopped halfway.
+     * Whether a part of the migration can be there: a run is at it, or it stopped halfway.
      */
     public function isHalfway(): bool
     {
-        return $this->state === State::Running || $this->state === State::Stopped;
+        return $this->state === State::Running || $this->state === State::Stopped || $this->isBetweenSteps();
+    }
+
+    /**
+     * Whether it is there as far as some of its steps, whole, and nothing of the others. What is recorded to
+     * undo it undoes those.
+     */
+    public function isBetweenSteps(): bool
+    {
+        return Arr::contains($this->flags, self::BETWEEN_STEPS) && $this->state === match ($this->direction) {
+            Direction::Up => State::Stopped,
+            // It undid none of them.
+            Direction::Down => State::Failed,
+        };
     }
 }

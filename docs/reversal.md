@@ -60,6 +60,7 @@ return new class implements ReversibleMigration {
 - Its steps are in the order they run, so what `up()` made last goes first.
 - It takes the place of all that the builders of `up()` would give, and not only of what they do not.
 - `return [];` says that there is nothing to undo, such as for rows that were corrected.
+- It is for all of the migration. So where that [stopped halfway](down.md#one-that-stopped-halfway), `down` does not run it.
 - It can drop what `up()` made: [the rule against that](plan.md#nothing-is-dropped) is about `up()`. [Anything else that the plan refuses](plan.md#what-it-refuses) is refused here too, before the run applies anything.
 - Where `up()` cannot run in a transaction, the class implements [`NonTransactionalMigration`](migrate.md#nontransactionalmigration) too, and then neither of the two runs in one.
 
