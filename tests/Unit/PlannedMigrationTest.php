@@ -242,6 +242,28 @@ final class PlannedMigrationTest extends TestCase
         $this->assertSame($migration->reversal(), $migration->reversal());
     }
 
+    public function testItsBuildersSayWhatUndoesOnlyItsFirstSteps(): void
+    {
+        $body = "yield Table::create('a')->column(Column::create('id', DataType::Int)); yield new RawSql(mariadb: [], pgsql: []); yield Table::alter('b')->renameTo('c'); yield new RawSql('SELECT 1');";
+        $migration = new PlannedMigration($this->folder->migration($body), self::target());
+        $whole = $migration->reversal();
+
+        $undoing = static fn (int $steps): array => self::undoing($migration->reversalOf($steps));
+
+        $this->assertSame([[], [['DROP TABLE `a`']], [[], ['DROP TABLE `a`']], [['ALTER TABLE `c` RENAME TO `b`'], [], ['DROP TABLE `a`']]], [$undoing(0), $undoing(1), $undoing(2), $undoing(3)]);
+        $this->assertSame([false, true, null], [$migration->reversalOf(3)->inTransaction, $migration->reversalOf(3)->erases, $migration->reversalOf(3)->reason]);
+        $this->assertSame('It has no down(), and step 4 gives none: Raw SQL does not say what undoes it.', $migration->reversalOf(4)->reason);
+        $this->assertSame($whole, $migration->reversal(), 'That of all of it is another.');
+    }
+
+    /** Which part of it is for the steps that ran, nothing says. */
+    public function testADownWrittenByHandIsOfNoPart(): void
+    {
+        $file = $this->folder->migration("yield Table::alter('a')->renameTo('b'); yield new RawSql('SELECT 1');", down: "yield Table::alter('b')->renameTo('a');");
+
+        $this->assertEquals(new Reversal(reason: 'Its down() is for all of it.'), new PlannedMigration($file, self::target())->reversalOf(1));
+    }
+
     public function testItNamesTheStepOfItsDownThatItCannotRender(): void
     {
         $file = $this->folder->migration("yield new RawSql('SELECT 1');", down: "yield new RawSql('SELECT 1'); yield 'SELECT 2';");

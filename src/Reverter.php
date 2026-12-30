@@ -23,6 +23,9 @@ use Rak200\Utils\Str;
  * It runs what was recorded when each one was applied, so it needs no file of them. In production it erases
  * no data, unless {@see Rule::NoDrop} is off there.
  *
+ * One that stopped between two steps is there as far as those that ran. In an environment for development, it
+ * undoes these.
+ *
  * @author rak200 <rak.ricardo@windowslive.com>
  */
 final readonly class Reverter
@@ -75,8 +78,8 @@ final readonly class Reverter
      * @throws InvalidArgumentException when no migration with that version is applied
      * @throws InvalidRecordException   when what was recorded of one cannot be read
      * @throws PDOException             when the server refuses
-     * @throws RefusedException         when nothing undoes one of them, one stopped halfway, or it would erase
-     *                                  data in production
+     * @throws RefusedException         when nothing undoes one of them, it would erase data in production, or
+     *                                  one stopped halfway and a person has to settle it
      */
     public function plan(Reach|Version $reach = Reach::Last): array
     {
@@ -113,8 +116,9 @@ final readonly class Reverter
             $reversals = $this->planned($reach, $shown);
 
             foreach ($reversals as $reversal) {
+                $flags = $reversal->attempt->isBetweenSteps() ? [Attempt::BETWEEN_STEPS] : [];
                 // In the run that applied it, so that it stays in its place among the others when it fails.
-                new Execution($this->database, $this->history, $this->retries, $reversal, $reversal->attempt->batch)->run($this->say);
+                new Execution($this->database, $this->history, $this->retries, $reversal, $reversal->attempt->batch, $flags)->run($this->say);
             }
 
             return $reversals;
@@ -133,10 +137,12 @@ final readonly class Reverter
     private function planned(Reach|Version $reach, ?array $shown = null): array
     {
         $attempts = $this->history->attempts();
+        $isProduction = $this->policy->isProduction($this->database->environment);
         $errors = [];
 
         foreach ($attempts as $attempt) {
-            if ($attempt->isHalfway()) {
+            // What it leaves alone is for a person to settle, as in production.
+            if ($attempt->isHalfway() && ($isProduction || !$attempt->isBetweenSteps())) {
                 $errors[] = Status::halfway($attempt, null, $this->lock->isOff);
             }
         }
@@ -179,29 +185,30 @@ final readonly class Reverter
     /**
      * The migrations to undo, the last one that was applied first.
      *
-     * @param list<Attempt> $attempts the last one of each migration, in the order they were applied in
+     * @param list<Attempt> $attempts the last one of each migration, in the order they were applied in. What is
+     *                                there in part can be undone
      *
      * @return list<Attempt>
      */
     private static function chosen(array $attempts, Reach|Version $reach): array
     {
-        $applied = Arr::reverse(Arr::values(Arr::filter($attempts, static fn (Attempt $attempt): bool => $attempt->isApplied())));
+        $there = Arr::reverse(Arr::values(Arr::filter($attempts, static fn (Attempt $attempt): bool => $attempt->isApplied() || $attempt->isBetweenSteps())));
 
         if (!$reach instanceof Version) {
-            $batch = Arr::firstOrNull($applied)?->batch;
+            $batch = Arr::firstOrNull($there)?->batch;
 
             return match ($reach) {
-                Reach::Last => Arr::slice($applied, 0, 1),
-                Reach::Batch => Arr::values(Arr::filter($applied, static fn (Attempt $attempt): bool => $attempt->batch === $batch)),
-                Reach::All => $applied,
+                Reach::Last => Arr::slice($there, 0, 1),
+                Reach::Batch => Arr::values(Arr::filter($there, static fn (Attempt $attempt): bool => $attempt->batch === $batch)),
+                Reach::All => $there,
             };
         }
 
         $after = [];
 
-        foreach ($applied as $attempt) {
+        foreach ($there as $attempt) {
             // With the same version in two modules, both stay.
-            if ($attempt->version->value === $reach->value) {
+            if ($attempt->version->value === $reach->value && $attempt->isApplied()) {
                 return $after;
             }
 
@@ -234,7 +241,8 @@ final readonly class Reverter
 
     /**
      * Whether the file of a migration gives something to undo it now that is not what was recorded. Where it
-     * gives other SQL to apply it too, that is of another change.
+     * gives other SQL to apply it too, that is of another change. What undoes only the steps that ran is of no
+     * file.
      *
      * @param array<MigrationFile> $files by their ids
      */
@@ -244,7 +252,7 @@ final readonly class Reverter
         $isStrict = !Arr::contains($this->policy->off($this->database->environment), Rule::StrictMode);
 
         try {
-            return $file !== null && $attempt->recorded->renewed($file, $this->database->target, $isStrict)?->downSql !== null;
+            return $file !== null && $attempt->isApplied() && $attempt->recorded->renewed($file, $this->database->target, $isStrict)?->downSql !== null;
         } catch (InvalidMigrationException) {
             // It does not run, and lint says what is wrong with it.
             return false;

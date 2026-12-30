@@ -178,7 +178,7 @@ final readonly class Resolver
         $attempt = $attempts[self::key($migration)] ?? null;
 
         if (!$isApplied) {
-            return $attempt === null || !self::isThere($attempt) ? null : new Resolution($migration, $attempt, false, $attempt->recorded);
+            return $attempt === null || !self::isThere($attempt) ? null : new Resolution($migration, $attempt, false, self::whole($attempt));
         }
 
         if ($attempt?->isApplied() === true) {
@@ -243,12 +243,22 @@ final readonly class Resolver
     private function recorded(Attempt|MigrationFile $migration): RecordedMigration
     {
         if ($migration instanceof Attempt) {
-            return $migration->recorded;
+            return self::whole($migration);
         }
 
         $planned = new PlannedMigration($migration, $this->database->target, isStrict: $this->isStrict());
 
         return RecordedMigration::fromPlan($planned, $planned->reversal());
+    }
+
+    /** What was recorded of all of a migration. What undoes only the steps of it that ran is no part of that. */
+    private static function whole(Attempt $attempt): RecordedMigration
+    {
+        $recorded = $attempt->recorded;
+
+        return Arr::contains($attempt->flags, Attempt::BETWEEN_STEPS)
+            ? new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql)
+            : $recorded;
     }
 
     /** Whether the server refuses a value that does not fit, which is a part of what can erase data. */

@@ -33,6 +33,7 @@ use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use WeakReference;
 
 use function array_map;
+use function array_slice;
 use function explode;
 use function preg_match;
 use function preg_replace;
@@ -282,6 +283,79 @@ final class ReverterTest extends TestCase
         yield 'while it was undone' => ['down', null, ', while it was undone'];
 
         yield 'with no lock' => ['up', static fn (Policy $policy): Policy => $policy->turnOff(Rule::OneRun), ', or a run is at it still, which nothing tells with Rule::OneRun off'];
+    }
+
+    /**
+     * It is the last one that ran, and is there as far as its first steps.
+     *
+     * @param array<string, string> $changes
+     */
+    #[DataProvider('partial')]
+    public function testInDevelopmentWhatRanOfOneThatStoppedIsUndoneAsTheRestIs(array $changes): void
+    {
+        $rows = [$this->applied('00_a'), $this->applied('01_b', 2), $this->applied('02_c', 2, changes: $changes)];
+
+        $names = static fn (Reverter $reverter, Reach|string $reach): array => self::names($reverter->plan($reach instanceof Reach ? $reach : new Version("202601010000{$reach}")));
+        $this->assertSame(
+            [['c'], ['c', 'b'], ['c', 'b', 'a'], ['c'], ['c', 'b']],
+            array_map(fn (Reach|string $reach): array => $names($this->reverter($rows), $reach), [Reach::Last, Reach::Batch, Reach::All, '01', '00'])
+        );
+
+        $this->assertSame(['c', 'b', 'a'], self::names($this->reverter($rows)->undo(Reach::All)));
+        $this->assertSame(['start c in run 2', 'INSERT undo_c', 'finish done 1'], array_slice($this->ran(), 3, 3));
+        // So that it stays what it is when this fails.
+        $this->assertSame(['["RightDatabase off","between steps"]', '["RightDatabase off"]', '["RightDatabase off"]'], $this->flags());
+    }
+
+    /** @return iterable<string, array{array<string, string>}> */
+    public static function partial(): iterable
+    {
+        yield 'it stopped' => [['state' => 'stopped', 'flags' => '["between steps"]']];
+
+        yield 'nothing of that was undone' => [['direction' => 'down', 'state' => 'failed', 'flags' => '["NoDrop off","between steps"]']];
+    }
+
+    /** What is not there whole cannot be what stays. */
+    public function testItDoesNotGoBackToOneThatIsThereInPart(): void
+    {
+        $reverter = $this->reverter([$this->applied('00_a'), $this->applied('01_b', changes: ['state' => 'stopped', 'flags' => '["between steps"]'])]);
+
+        $this->expectExceptionObject(new InvalidArgumentException('No migration 20260101000001 is applied, so nothing tells which ones ran after it. status shows the ones that are.'));
+
+        $reverter->plan(new Version('20260101000001'));
+    }
+
+    public function testInProductionAPersonSettlesWhatStoppedBetweenTwoSteps(): void
+    {
+        $rows = [$this->applied('00_a', down: 'return [];', changes: ['state' => 'stopped', 'statements_total' => 2, 'flags' => '["between steps"]'])];
+
+        foreach ([static fn (Policy $policy): Policy => $policy, static fn (Policy $policy): Policy => $policy->turnOff(Rule::NoDrop)] as $policy) {
+            $this->assertRefused(
+                $this->reverter($rows, policy: $policy),
+                '20260101000000_a stopped halfway: it failed. It ran 1 of 2 statements, and the next one left nothing. Until someone settles it with resolve, no migration runs.'
+            );
+        }
+    }
+
+    /** The one that it can undo is no reason. */
+    public function testInDevelopmentOnlyWhatItCannotUndoStopsIt(): void
+    {
+        $reverter = $this->reverter([
+            $this->applied('00_a', changes: ['state' => 'stopped', 'flags' => '["between steps"]']),
+            $this->applied('01_b', changes: ['direction' => 'down', 'state' => 'stopped', 'statements_total' => 2, 'flags' => '["between steps"]']),
+        ]);
+
+        $this->assertRefused($reverter, '20260101000001_b stopped halfway, while it was undone: it failed. It ran 1 of 2 statements, and the next one can have left something. Until someone settles it with resolve, no migration runs.');
+    }
+
+    /** What undoes only some of its steps is never what a file gives. */
+    public function testOfOneThatStoppedItsFileIsNoReasonToWarn(): void
+    {
+        $this->folder->migration(self::UP, 'migrations/20260101000000_a.php', down: "yield new RawSql('SELECT 3');");
+
+        $this->reverter([$this->applied('00_a', changes: ['state' => 'stopped', 'flags' => '["between steps"]'])])->undo();
+
+        $this->assertSame("20260101000000_a\n  Undone in N s.\n", $this->said());
     }
 
     /**
@@ -604,6 +678,20 @@ final class ReverterTest extends TestCase
     private static function names(array $reversals): array
     {
         return array_map(static fn (PlannedReversal $planned): string => $planned->attempt->name, $reversals);
+    }
+
+    /** @return list<null|int|string> the flags of each attempt that it added */
+    private function flags(): array
+    {
+        $flags = [];
+
+        foreach ($this->pdo->ran as [$sql, $values]) {
+            if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
+                $flags[] = $values[19];
+            }
+        }
+
+        return $flags;
     }
 
     /** What it said, with a letter in the place of each time. */

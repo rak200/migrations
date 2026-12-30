@@ -66,10 +66,35 @@ final class AttemptTest extends TestCase
         yield 'it left nothing' => [State::Failed, false];
     }
 
-    private static function ended(Direction $direction, State $state): Attempt
+    /** To undo it can fail and undo nothing. Then it is between the same two steps still. */
+    #[DataProvider('partial')]
+    public function testOneThatStoppedBetweenTwoStepsIsHalfwayUntilThoseAreUndone(Direction $direction, State $state, bool $isBetweenSteps, bool $isHalfway): void
+    {
+        $attempt = self::ended($direction, $state, ['NoDrop off', 'between steps']);
+
+        $this->assertSame([$isBetweenSteps, $isHalfway, false], [$attempt->isBetweenSteps(), $attempt->isHalfway(), $attempt->isApplied()]);
+        $this->assertFalse(self::ended($direction, $state, ['NoDrop off'])->isBetweenSteps(), 'Only its flag says so.');
+    }
+
+    /** @return iterable<string, array{Direction, State, bool, bool}> */
+    public static function partial(): iterable
+    {
+        yield 'it stopped' => [Direction::Up, State::Stopped, true, true];
+
+        yield 'what ran is being undone' => [Direction::Down, State::Running, false, true];
+
+        yield 'nothing of that was undone' => [Direction::Down, State::Failed, true, true];
+
+        yield 'a part of that was' => [Direction::Down, State::Stopped, false, true];
+
+        yield 'all of that was' => [Direction::Down, State::Done, false, false];
+    }
+
+    /** @param list<string> $flags */
+    private static function ended(Direction $direction, State $state, array $flags = []): Attempt
     {
         $recorded = new RecordedMigration(new Target(new PostgresDialect('18.7')), 'a', 'b', '{}');
 
-        return new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, 2, 2, null, new DateTimeImmutable(), null);
+        return new Attempt(1, null, new Version('20261226120000'), 'add_plans', $direction, $state, 1, $recorded, 2, 2, null, new DateTimeImmutable(), null, $flags);
     }
 }

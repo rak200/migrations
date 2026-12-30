@@ -36,6 +36,37 @@ Where two modules have a migration of the version that `--to=` names, both stay.
 
 With nothing to undo, it exits 0. So a `--to=` can be typed again, such as after a lost connection, and undoes nothing more. The two others would go further back.
 
+## One that stopped halfway
+
+Outside a transaction, the steps before the one that failed [stay](migrate.md#in-a-transaction-or-not), and no run starts after that. In an environment for development, `down` undoes these steps. Then the file can be corrected, and all of it runs again:
+
+```
+$ vendor/bin/migrations down
+db-1/app, local
+
+-- 20261218101500_add_plan_to_users stopped halfway: this undoes what is there of it, outside a transaction, and can erase data.
+ALTER TABLE `users` DROP COLUMN `plan_id`;
+
+To undo: 1.
+
+Undo them in db-1/app, local? Type yes: yes
+
+20261218101500_add_plan_to_users
+  Undone in 0.1 s.
+
+Undone: 1.
+```
+
+What undoes these steps is recorded when the migration stops, so its file can be corrected before `down` too. It ran last, so it is undone first, whatever the options are. `--to=` cannot name it, since it is not there whole.
+
+`down` needs three things for that:
+
+- **The statement that failed left nothing, and is the first of its step.** Some [can leave something](migrate.md#what-can-leave-something).
+- **The builder of each step that ran says [what undoes it](reversal.md).** Raw SQL does not.
+- **The migration has no [`down()`](reversal.md#reversiblemigration).** That is for all of it, and nothing says which part is for the steps that ran.
+
+Any other is for a person to settle, with [`resolve`](resolve.md), such as one whose runner was killed. So is every one in production. Where the three are so, `resolve` shows there what undoes the steps that ran, and a person can run it by hand.
+
 ## Its other options
 
 | Option | What it does |
@@ -75,7 +106,7 @@ An environment is for development when the policy file says so, and nothing else
 - **One that [`baseline`](baseline.md) recorded**, since the database is older than it.
 - **One that can erase data**, in production.
 
-It is refused too while any migration is [stopped halfway](resolve.md).
+It is refused too while any migration is stopped halfway, but for one that [it can undo](#one-that-stopped-halfway).
 
 A file can have something else to undo its migration by now. What was recorded runs all the same, and a warning says so. `resolve --applied=` records what the file gives.
 
@@ -85,10 +116,10 @@ It stops at the first one that fails, and the ones that it undid before stay und
 
 | The history says | What it means | What to do |
 | --- | --- | --- |
-| `failed` | nothing was undone, and the migration is applied still | correct what the message says, and type it again |
+| `failed` | nothing was undone, and the migration is there as it was | correct what the message says, and type it again |
 | `stopped`, or `running` with no run going on | a part of it is undone, or can be. No run starts | [settle it](resolve.md#one-that-stopped-while-it-was-undone) |
 
-When it is the recorded SQL that has to change, correct the `down()` in the file, and record it with `resolve --applied=`.
+When it is the recorded SQL that has to change, correct the `down()` in the file, and record it with `resolve --applied=`. One that had stopped halfway has no other SQL to record: undo the rest of it by hand, and say so with `resolve --rolled-back=`.
 
 | Exit code | When |
 | --- | --- |
@@ -140,7 +171,7 @@ Both methods give a list of `PlannedReversal`, with none when there is nothing t
 
 | Member of `PlannedReversal` | What it is |
 | --- | --- |
-| `$attempt` | the last [`Attempt`](history.md#attempt) of the migration, which says which one it is |
+| `$attempt` | the last [`Attempt`](history.md#attempt) of the migration, which says which one it is. Its `isBetweenSteps()` is true where only a part of it is there |
 | `$reversal` | the [`Reversal`](reversal.md#reversal) that undoes it. Its `$inTransaction` is false where this server has [a table with no transactions](migrate.md#tables-with-no-transactions) in it |
 
 And both throw:

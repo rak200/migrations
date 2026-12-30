@@ -109,14 +109,15 @@ final class ResolverTest extends TestCase
         $this->assertInstanceOf(Resolution::class, $resolution);
         $this->assertInstanceOf($hasFile ? MigrationFile::class : Attempt::class, $resolution->migration);
         $this->assertSame([$last === null ? null : 5, $isApplied], [$resolution->attempt?->id, $resolution->isApplied]);
-        $this->assertEquals($recorded[$row[2]], $resolution->recorded);
+        $of = $recorded[$row[2]];
+        $this->assertEquals(new RecordedMigration($of->target, $of->checksum, $of->fileChecksum, $of->sql, $row[3]), $resolution->recorded);
         $this->assertSame([], $this->ran(), 'It writes nothing before a person says yes.');
 
         $resolver->record($resolution);
 
         $this->assertSame([self::RECORDED, ''], [$this->ran(), $this->said]);
         $this->assertSame(
-            [[null, self::VERSION, 'a', $row[0], $row[1], $recorded[$row[2]]->checksum, $recorded[$row[2]]->sql, $row[3], '["RightDatabase off","resolve"]']],
+            [[null, self::VERSION, 'a', $row[0], $row[1], $of->checksum, $of->sql, $row[3], '["RightDatabase off","resolve"]']],
             $this->written()
         );
     }
@@ -149,6 +150,21 @@ final class ResolverTest extends TestCase
         yield 'applied, and not there any more' => [[], true, false, ['down', 3, 'then', self::THEN]];
 
         yield 'not undone, and not there any more' => [['direction' => 'down', 'state' => 'failed'], false, false, ['down', 3, 'then', self::THEN]];
+
+        // What was recorded undoes only the steps that ran, so it goes with none of these.
+        $between = ['flags' => '["NoDrop off","between steps"]'];
+
+        yield 'stopped between two steps, and finished by hand' => [$between + ['state' => 'stopped'], true, true, ['up', 3, 'now', self::DOWN]];
+
+        yield 'stopped between two steps, and undone by hand' => [$between + ['state' => 'stopped'], true, false, ['down', 3, 'then', null]];
+
+        yield 'stopped between two steps, and finished by hand, with its file gone' => [$between + ['state' => 'stopped'], false, true, ['up', 3, 'then', null]];
+
+        yield 'stopped between two steps, not undone, and finished by hand' => [$between + ['direction' => 'down', 'state' => 'failed'], true, true, ['up', 3, 'now', self::DOWN]];
+
+        yield 'stopped between two steps, not undone, and not there any more' => [$between + ['direction' => 'down', 'state' => 'failed'], false, false, ['down', 3, 'then', null]];
+
+        yield 'made by hand after what ran was undone, with its file gone' => [$between + ['direction' => 'down'], false, true, ['up', 9, 'then', null]];
     }
 
     /** @param null|array<string, string> $last */

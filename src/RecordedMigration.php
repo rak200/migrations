@@ -27,7 +27,7 @@ final readonly class RecordedMigration
         public string $fileChecksum,
         /** Its steps, as JSON. */
         public string $sql,
-        /** What undoes it, as JSON, or null when nothing does. */
+        /** What undoes it, as JSON, or null when nothing does. {@see Attempt::isBetweenSteps()} says of which part. */
         public ?string $downSql = null
     ) {}
 

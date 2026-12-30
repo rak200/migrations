@@ -193,10 +193,7 @@ final readonly class History
             'os_user' => getenv('LOGNAME') ?: getenv('USERNAME') ?: null,
             'host' => gethostname() ?: null,
             'code_version' => $this->policy->codeVersion,
-            'flags' => Json::encode([
-                ...Arr::map($this->policy->off($this->database->environment), static fn (Rule $rule): string => "{$rule->name} off"),
-                ...$flags,
-            ]),
+            'flags' => $this->flags($flags),
         ];
 
         $columns = Str::join(Arr::map(Arr::keys($row), $this->database->target->dialect->quoteSingleIdentifier(...)), ', ');
@@ -218,6 +215,21 @@ final readonly class History
     public function advance(int $attempt, int $done): void
     {
         $this->update($attempt, 'statements_done = ?', $done);
+    }
+
+    /**
+     * Says of an attempt, just before it ends, that it stopped between two steps, and what undoes the ones that
+     * ran. That takes the place of what undoes all of the migration.
+     *
+     * @internal
+     *
+     * @param list<string> $flags the ones that it was started with
+     *
+     * @throws HistoryException when the attempt is not running
+     */
+    public function betweenSteps(int $attempt, Reversal $reversal, array $flags = []): void
+    {
+        $this->update($attempt, 'down_sql = ?, flags = ?', RecordedSql::encodeReversal($reversal), $this->flags([...$flags, Attempt::BETWEEN_STEPS]));
     }
 
     /**
@@ -278,6 +290,19 @@ final readonly class History
             Arr::map($rows, fn (array $row): Attempt => $this->read($row, $table)),
             static fn (Attempt $attempt): array => [$attempt->batch, "{$attempt->version}/{$attempt->module}"]
         );
+    }
+
+    /**
+     * What else there is to know of an attempt, as text: the rules that are off, and what the run was given.
+     *
+     * @param list<string> $flags
+     */
+    private function flags(array $flags): string
+    {
+        return Json::encode([
+            ...Arr::map($this->policy->off($this->database->environment), static fn (Rule $rule): string => "{$rule->name} off"),
+            ...$flags,
+        ]);
     }
 
     /** Changes the row of an attempt that is running, and no other. */

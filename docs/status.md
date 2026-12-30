@@ -27,7 +27,7 @@ The time is when the last attempt began, to apply the migration or to [undo it](
 | `changed` | it ran, and gives other SQL now, though nobody edited its file | yes |
 | `missing` | it ran, and has no file. This code is older than the database, or the file is gone | no. It is a warning |
 | `running` | a run is at it now, to apply it or to undo it | no |
-| `stopped` | it stopped halfway, while it was applied or undone, and a part of it is there, or can be | yes, until someone [settles it](resolve.md) |
+| `stopped` | it stopped halfway, while it was applied or undone, and a part of it is there, or can be | yes, until someone [settles it](resolve.md), or `down` [undoes it](down.md#one-that-stopped-halfway) in an environment for development |
 
 - **A run that is going on is known by its [lock](runs.md#the-lock).** When the lock is free, what the history still has as running was cut short, and is `stopped`. With [`Rule::OneRun`](policy.md#rule) off there is no lock, and the message says that a run can be at it still.
 - **On PostgreSQL, a migration in a transaction is `pending` until it ends**, since nobody else sees its row before that. If its runner dies, the server undoes all of it, and it is pending again.

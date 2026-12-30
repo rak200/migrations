@@ -95,7 +95,7 @@ The run ended.
 ```
 
 - It works on a statement that waits and on one that runs, and also when the runner is gone.
-- The statement leaves nothing behind, with [the same exceptions](#waiting-for-a-lock) as one that gave up. The run fails, and a runner that is still there writes the code of the error to the [history](history.md): `1317` on MariaDB, and `57014` on PostgreSQL.
+- The statement leaves nothing behind, with [the same exceptions](#waiting-for-a-lock) as one that gave up. The run fails, and a runner that is still there writes the code of the error to the [history](history.md): `1317` on MariaDB, and `57014` on PostgreSQL. In an environment for development, `down` [can undo](down.md#one-that-stopped-halfway) the steps that ran before it.
 - It stops only a statement of a migration, and never what the runner writes to the history.
 - The user of the run can do it, so the same connection is enough. Another user needs the server's own right to end the statements of others.
 

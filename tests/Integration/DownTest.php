@@ -23,7 +23,11 @@ use Rak200\Migrations\Rule;
 use Rak200\Migrations\Runner;
 use Rak200\Migrations\Tests\Fixtures\RunningCommand;
 
+use function array_map;
 use function array_slice;
+use function count;
+use function explode;
+use function implode;
 use function is_string;
 use function rtrim;
 use function substr;
@@ -41,6 +45,12 @@ use function var_export;
 final class DownTest extends CommandTestCase
 {
     private const string BLOCKED = 'Until someone settles it with resolve, no migration runs.';
+
+    /** The steps of a migration that stops at the last one, as its index is of a column that is not there. */
+    private const string STOPS = "yield Table::alter('plans')->addColumn(Column::create('price', DataType::Int)); yield Table::create('later')->column(Column::create('id', DataType::Int)); yield Index::create('by_price')->table('plans')->columns(['cost']);";
+
+    /** The same, once that is corrected. */
+    private const string RIGHT = "yield Table::alter('plans')->addColumn(Column::create('price', DataType::Int)); yield Table::create('later')->column(Column::create('id', DataType::Int)); yield Index::create('by_price')->table('plans')->columns(['price']);";
 
     #[DataProvider('engines')]
     public function testItGoesAsFarBackAsItIsTold(Engine $engine): void
@@ -320,6 +330,236 @@ final class DownTest extends CommandTestCase
         }
     }
 
+    /** What ran of it is undone, and once the file is corrected all of it runs. */
+    #[DataProvider('engines')]
+    public function testInDevelopmentWhatRanOfOneThatStoppedIsUndone(Engine $engine): void
+    {
+        $this->plans($engine);
+        $before = $this->columns();
+        $this->step(self::STOPS);
+
+        [$code, , $err] = $this->type('migrate', calls: self::DEVELOPMENT);
+
+        $this->assertSame([ExitCode::Failed, 'change 2 up stopped 2/3', ['later.id', 'plans.id', 'plans.price']], [$code, $this->last(), $this->columns()]);
+        $this->assertStringStartsWith('PROJECT/migrations/20260101000001_change.php, step 3: It failed, and a part of the migration is there. Before this statement, 2 of 3 ran. Until down undoes that part, or someone settles it with resolve, no migration runs.', $err);
+        $this->assertStringEndsWith("\n\nThis undoes what is there of it:\n\n  bin/migrations down --config=PROJECT/migrations.php\n", $err);
+        $this->assertStringStartsWith(
+            "No migration runs:\n\n20260101000001_change stopped halfway: it failed with the error " . ($engine === Engine::MariaDB ? '1072' : '42703') . '. It ran 2 of 3 statements, and the next one left nothing. Until down undoes what is there of it, or someone settles it with resolve, no migration runs.',
+            $this->type('migrate', calls: self::DEVELOPMENT)[2]
+        );
+
+        $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\n20260101000001_change\n  Undone in N s.\n\nUndone: 1.\n", ''], $this->down());
+        $this->assertSame([['change 2 up stopped 2/3', 'change 2 down done 2/2'], $before], [$this->attempts('change'), $this->columns()]);
+
+        $this->step(self::RIGHT);
+        $this->migrate();
+        $this->assertSame(['change 3 up done 3/3', ExitCode::Done], [$this->last(), $this->type('status --check')[0]]);
+        $this->assertSame([ExitCode::Done, 'change 3 down done 3/3', $before], [$this->down()[0], $this->last(), $this->columns()]);
+    }
+
+    /** What undoes the steps that ran is recorded when it stops, whatever the policy says of the environment then. */
+    #[DataProvider('engines')]
+    public function testWhatRanIsUndoneWhateverItsFileGivesByThen(Engine $engine): void
+    {
+        $this->plans($engine);
+        $before = $this->columns();
+
+        foreach ([self::RIGHT, 'return 1;', null] as $body) {
+            $file = $this->stop();
+            $body === null ? unlink($file->path) : $this->step($body);
+
+            $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\n20260101000001_change\n  Undone in N s.\n\nUndone: 1.\n", ''], $this->down());
+            $this->assertSame($before, $this->columns());
+        }
+    }
+
+    /**
+     * @param null|string $down the body of its `down()`, or null when it has none
+     * @param string      $last what the history has of it
+     */
+    #[DataProvider('unclear')]
+    public function testOfWhatElseStoppedNothingIsUndone(Engine $engine, string $body, ?string $down, string $last): void
+    {
+        $person = $this->plans($engine);
+        $work = 'BEGIN INSERT INTO later VALUES (1); COMMIT; INSERT INTO nowhere VALUES (1); END';
+        $person->exec($engine === Engine::MariaDB ? "CREATE PROCEDURE p() {$work}" : "CREATE PROCEDURE p() LANGUAGE plpgsql AS '{$work}'");
+        $this->step($body, $down);
+
+        [$code, , $err] = $this->type('migrate', calls: self::DEVELOPMENT);
+
+        $this->assertSame([ExitCode::Failed, $last], [$code, $this->last()]);
+        $this->assertStringContainsString(': It failed, and a part of the migration is there, or can be. ', $err);
+        $this->assertStringEndsWith("\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve --config=PROJECT/migrations.php\n", $err);
+        $there = [$this->columns(), $this->attempts()];
+
+        [$code, , $err] = $this->down('--to=none');
+
+        $this->assertSame([ExitCode::Failed, $there], [$code, [$this->columns(), $this->attempts()]]);
+        $this->assertStringStartsWith("Nothing was undone:\n\n20260101000001_change stopped halfway: it failed with the error ", $err);
+        $this->assertStringContainsString(' statements, and the next one can have left something. ' . self::BLOCKED, $err);
+        $this->assertStringNotContainsString('This undoes', $this->type('resolve', calls: self::DEVELOPMENT)[1]);
+    }
+
+    /** @return iterable<string, array{Engine, string, ?string, string}> */
+    public static function unclear(): iterable
+    {
+        $create = "yield Table::create('later')->column(Column::create('id', DataType::Int));";
+        $raw = static fn (string $list): string => "yield new RawSql({$list}, {$list});";
+
+        foreach (Engine::cases() as $engine) {
+            yield "with a down() of its own, on {$engine->name}" => [$engine, self::STOPS, "yield Table::drop('later'); yield Table::alter('plans')->dropColumn('price');", 'change 2 up stopped 2/3'];
+
+            yield "after raw SQL, on {$engine->name}" => [$engine, "{$raw("'CREATE TABLE later (id INT)'")} yield Index::create('by_price')->table('plans')->columns(['cost']);", null, 'change 2 up stopped 1/2'];
+
+            yield "inside a step, on {$engine->name}" => [$engine, "{$create} {$raw("['CREATE TABLE another (id INT)', 'ALTER TABLE nowhere ADD COLUMN x INT']")}", null, 'change 2 up stopped 2/3'];
+
+            yield "at a procedure, which can commit, on {$engine->name}" => [$engine, "{$create} {$raw("'CALL p()'")}", null, 'change 2 up stopped 1/2'];
+        }
+    }
+
+    /** With the statements that `resolve` shows. */
+    #[DataProvider('engines')]
+    public function testInProductionAPersonUndoesTheStepsThatRan(Engine $engine): void
+    {
+        $person = $this->plans($engine);
+        $before = $this->columns();
+        $this->step(self::STOPS);
+
+        [$code, , $err] = $this->type('migrate');
+        $this->assertSame([ExitCode::Failed, 'change 2 up stopped 2/3'], [$code, $this->last()]);
+        $this->assertStringContainsString('It failed, and a part of the migration is there. Before this statement, 2 of 3 ran. ' . self::BLOCKED, $err);
+        $this->assertStringEndsWith("\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve --config=PROJECT/migrations.php\n", $err);
+
+        foreach (['', '->turnOff(Rule::NoDrop)'] as $calls) {
+            [$code, , $err] = $this->type('down --to=none', calls: $calls, read: static fn (): never => throw new LogicException('It asked.'));
+            $this->assertSame(ExitCode::Failed, $code);
+            $this->assertStringStartsWith("Nothing was undone:\n\n20260101000001_change stopped halfway: it failed with the error ", $err);
+            $this->assertStringContainsString(' statements, and the next one left nothing. ' . self::BLOCKED, $err);
+        }
+
+        [, $out, $err] = $this->type('resolve');
+        $this->assertStringStartsWith("When the database has all of it, such as after you finish it by hand:\n", $err);
+
+        foreach (explode(";\n", rtrim(explode("\n-- This undoes what ran, and can erase data:\n", $out)[1] ?? '', ";\n")) as $sql) {
+            $person->exec($sql);
+        }
+
+        $this->assertSame($before, $this->columns());
+        $this->assertSame([0, 'change 2 down done 0/0'], [$this->answer('resolve --rolled-back=20260101000001', 'yes')[0], $this->last()]);
+        $this->step(self::RIGHT);
+        $this->migrate();
+    }
+
+    #[DataProvider('engines')]
+    public function testWhenNothingOfWhatRanIsUndoneItCanBeTypedAgain(Engine $engine): void
+    {
+        $person = $this->plans($engine);
+        $before = $this->columns();
+        $this->stop();
+        $person->exec('DROP TABLE later');
+
+        [$code, , $err] = $this->down();
+
+        $this->assertSame([ExitCode::Failed, 'change 2 down failed 0/2'], [$code, $this->last()]);
+        $this->assertStringStartsWith('20260101000001_change, step 1 of what undoes it: It failed, and nothing was undone.', $err);
+        $this->assertStringEndsWith("\n\nWhen it is corrected, type this again:\n\n  bin/migrations down --config=PROJECT/migrations.php\n\nWhat ran was recorded when the migration stopped. This shows it, and how to settle the migration by hand:\n\n  bin/migrations resolve --config=PROJECT/migrations.php\n", $err);
+        $error = 'with the error ' . ($engine === Engine::MariaDB ? '1051' : '42P01');
+        $this->assertStringContainsString("stopped  YYYY-MM-DD HH:MM UTC  20260101000001_change (undoing it failed, {$error})\n", $this->type('status')[1]);
+        $this->assertStringStartsWith("No migration runs:\n\n20260101000001_change stopped halfway, while it was undone: it failed {$error}. It ran 0 of 2 statements, and the next one left nothing. " . self::BLOCKED, $this->type('migrate')[2]);
+        $this->assertSame(ExitCode::Usage, $this->down('--to=20260101000001')[0], 'It is not applied because of that.');
+
+        $person->exec('CREATE TABLE later (id INT)');
+        $this->assertSame([ExitCode::Done, 'change 2 down done 2/2', $before], [$this->down()[0], $this->last(), $this->columns()]);
+    }
+
+    #[DataProvider('engines')]
+    public function testWhenAPartOfWhatRanIsUndoneAPersonSettlesTheRest(Engine $engine): void
+    {
+        $person = $this->plans($engine);
+        $before = $this->columns();
+        $this->stop();
+        $person->exec('ALTER TABLE plans DROP COLUMN price');
+
+        [$code, , $err] = $this->down();
+
+        $this->assertSame([ExitCode::Failed, 'change 2 down stopped 1/2'], [$code, $this->last()]);
+        $this->assertStringEndsWith("\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve --config=PROJECT/migrations.php\n", $err);
+        $this->assertStringContainsString('It ran 1 of 2 statements, and the next one can have left something. ' . self::BLOCKED, $this->down()[2]);
+        $this->assertStringContainsString("such as after you undo the rest by hand:\n", $this->type('resolve')[2]);
+
+        $this->assertSame($before, $this->columns());
+        $this->assertSame(ExitCode::Done, $this->type('resolve --rolled-back=20260101000001', calls: self::DEVELOPMENT)[0]);
+        $this->step(self::RIGHT);
+        $this->migrate();
+    }
+
+    #[DataProvider('engines')]
+    public function testOneThatStoppedIsUndoneBeforeTheOthers(Engine $engine): void
+    {
+        $this->plans($engine);
+        $this->table('01_b');
+        $this->step(self::STOPS, name: '02_change');
+        $undone = static fn (string ...$names): string => "SERVER/migrations_app, test\n\n" . implode('', array_map(static fn (string $name): string => "{$name}\n  Undone in N s.\n", $names)) . "\nUndone: " . count($names) . ".\n";
+
+        $this->assertSame(ExitCode::Failed, $this->type('migrate')[0]);
+        // It is not there whole, so nothing goes back to it.
+        $this->assertSame(ExitCode::Usage, $this->down('--to=20260101000002')[0]);
+        $this->assertSame([$undone('20260101000002_change', '20260101000001_b'), ['plans.id']], [$this->down('--batch')[1], $this->columns()]);
+
+        $this->assertSame(ExitCode::Failed, $this->type('migrate')[0]);
+        $this->assertSame([$undone('20260101000002_change'), ['b.id', 'plans.id']], [$this->down('--to=20260101000001')[1], $this->columns()]);
+
+        $this->assertSame(ExitCode::Failed, $this->type('migrate')[0]);
+        $this->assertSame([$undone('20260101000002_change', '20260101000001_b', '20260101000000_plans'), []], [$this->down('--to=none')[1], $this->columns()]);
+    }
+
+    /** What undoes only the steps that ran would leave the others there. */
+    #[DataProvider('engines')]
+    public function testWhatAPersonFinishedIsUndoneWholeOrNotAtAll(Engine $engine): void
+    {
+        $person = $this->plans($engine);
+        $before = $this->columns();
+        $this->stop();
+        $this->step(self::RIGHT);
+        $person->exec('CREATE INDEX by_price ON plans (price)');
+        $this->assertSame(ExitCode::Done, $this->type('resolve --applied=20260101000001', calls: self::DEVELOPMENT)[0]);
+        $this->assertSame([ExitCode::Done, 'change 2 down done 3/3', $before], [$this->down()[0], $this->last(), $this->columns()]);
+
+        $file = $this->stop();
+        $person->exec('CREATE INDEX by_price ON plans (price)');
+        unlink($file->path);
+        $this->assertSame(ExitCode::Done, $this->type('resolve --applied=20260101000001', calls: self::DEVELOPMENT)[0]);
+        $there = $this->columns();
+        [$code, , $err] = $this->down();
+        $this->assertSame([ExitCode::Failed, 'change 3 up done 0/3', $there], [$code, $this->last(), $this->columns()]);
+        $this->assertStringStartsWith("Nothing was undone:\n\nNothing undoes 20260101000001_change. Write a down() in its file, ", $err);
+    }
+
+    /** The statement that was stopped left nothing. */
+    #[DataProvider('engines')]
+    public function testWhatCancelStoppedIsUndone(Engine $engine): void
+    {
+        $holder = $this->plans($engine);
+        $before = $this->columns();
+        $this->step("yield Table::create('later')->column(Column::create('id', DataType::Int)); yield Table::alter('plans')->addColumn(Column::create('price', DataType::Int));");
+        $holder->beginTransaction();
+        self::values($holder, 'SELECT id FROM plans');
+        $run = $this->startRun('migrate --lock-timeout=none', self::DEVELOPMENT);
+        $administrator = $this->administrator($engine, self::DATABASE);
+        $this->assertTrue(self::soon(static fn (): bool => self::values($administrator, match ($engine) {
+            Engine::MariaDB => "SELECT COUNT(*) FROM information_schema.processlist WHERE state = 'Waiting for table metadata lock'",
+            Engine::PostgreSQL => 'SELECT COUNT(DISTINCT pid) FROM pg_locks WHERE NOT granted',
+        }) === [1]));
+
+        $this->assertSame(ExitCode::Done, $this->type('cancel')[0]);
+
+        [$code, , $err] = $this->end($run);
+        $holder->commit();
+        $this->assertSame([1, 'change 2 up stopped 1/2'], [$code, $this->last()]);
+        $this->assertStringEndsWith("\n\nThis undoes what is there of it:\n\n  bin/migrations down --lock-timeout=none --config=PROJECT/migrations.php\n", $err);
+        $this->assertSame([ExitCode::Done, $before], [$this->down()[0], $this->columns()]);
+    }
+
     /** @param bool $inTransaction whether what undoes it runs in one */
     #[DataProvider('ways')]
     public function testWhenItsProcessDies(Engine $engine, bool $inTransaction): void
@@ -531,6 +771,42 @@ final class DownTest extends CommandTestCase
         }) === [1]));
 
         return [$run, $holder];
+    }
+
+    /** Makes the database, with a table that a first migration made. */
+    private function plans(Engine $engine): PDO
+    {
+        $this->make($engine);
+        $this->table('00_plans');
+        $this->migrate();
+
+        return $this->connect($engine, self::DATABASE, self::USER);
+    }
+
+    /**
+     * Writes a migration that can stop between two of its steps. PostgreSQL runs any other in a transaction.
+     *
+     * @param null|string $down the body of its `down()`, or null when it has none
+     */
+    private function step(string $body, ?string $down = null, string $name = '01_change'): MigrationFile
+    {
+        return $this->build($name, $body, $this->engine() === Engine::MariaDB ? Migration::class : NonTransactionalMigration::class, $down);
+    }
+
+    /** Applies the one that stops, in production. */
+    private function stop(): MigrationFile
+    {
+        $file = $this->step(self::STOPS);
+        $this->assertSame([ExitCode::Failed, ['later.id', 'plans.id', 'plans.price']], [$this->type('migrate')[0], $this->columns()]);
+
+        return $file;
+    }
+
+    /** @return list<mixed> every column of the database, with its table, but for the history */
+    private function columns(): array
+    {
+        return self::values($this->administrator($this->engine(), self::DATABASE), "SELECT CONCAT(table_name, '.', column_name) FROM information_schema.columns WHERE table_name <> 'migrations_history' AND table_schema = "
+            . ($this->engine() === Engine::MariaDB ? 'DATABASE()' : "'public'") . ' ORDER BY 1');
     }
 
     /** The last attempt, as {@see self::attempts()} gives it. */

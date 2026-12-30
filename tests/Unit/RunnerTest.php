@@ -21,6 +21,7 @@ use Rak200\Migrations\Policy;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\Runner;
+use Rak200\Migrations\State;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
@@ -338,6 +339,23 @@ final class RunnerTest extends TestCase
         $this->runner(answers: $this->history($this->ranBefore($newest)), policy: static fn (Policy $policy): Policy => $policy->turnOffIn('test', Rule::NoDrop)->turnOffIn('other', Rule::StrictMode), late: $late)->migrate();
 
         $this->assertSame(['["NoDrop off","RightDatabase off","--allow-out-of-order=20260101000000","--allow-out-of-order=20250101000000"]'], $this->flags());
+    }
+
+    /** What is recorded of it is the same in both. */
+    public function testOnlyInDevelopmentDownUndoesWhatRanOfOneThatStopped(): void
+    {
+        $this->build('00_a', "yield Table::create('a')->column(Column::create('id', DataType::Int)); yield new RawSql('ALTER TABLE b FORCE');");
+
+        foreach (['other' => false, 'test' => true] as $environment => $isUndoable) {
+            try {
+                $this->runner(answers: ['ALTER TABLE b' => FakePdo::error('42S02', 1146)], policy: static fn (Policy $policy): Policy => $policy->development($environment))->migrate();
+                $this->fail('It did not fail.');
+            } catch (FailedMigrationException $error) {
+                $this->assertSame([State::Stopped, $isUndoable], [$error->state, $error->isUndoable]);
+            }
+
+            $this->assertContains('finish stopped 1 1146', $this->ran());
+        }
     }
 
     public function testTheRulesThatAreOffInItsEnvironmentAreOff(): void

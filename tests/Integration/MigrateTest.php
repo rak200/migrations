@@ -174,6 +174,12 @@ final class MigrateTest extends CommandTestCase
         $holder->commit();
         $this->assertTrue(self::soon(fn (): bool => $this->type('status --check')[0] !== ExitCode::Busy));
 
+        if (!$inTransaction) {
+            [$code, , $err] = $this->type('down', calls: self::DEVELOPMENT);
+            $this->assertSame(ExitCode::Failed, $code);
+            $this->assertStringStartsWith("Nothing was undone:\n\n20260101000001_change stopped halfway: it began at YYYY-MM-DD HH:MM UTC, and nothing says that it ended. ", $err);
+        }
+
         $this->assertUnknown($inTransaction);
     }
 

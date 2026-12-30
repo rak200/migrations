@@ -23,6 +23,7 @@ use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\Policy;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\RecordedSql;
+use Rak200\Migrations\Reversal;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\State;
 use Rak200\Migrations\Target;
@@ -66,6 +67,8 @@ final class HistoryTest extends TestCase
     private const string PGSQL_START = "INSERT INTO \"migrations\".\"history\" (\"module\", \"version\", \"name\", \"direction\", \"state\", \"batch\", \"checksum\", \"file_checksum\", \"dialect\", \"dialect_version\", \"sql\", \"down_sql\", \"runner_version\", \"sql_builder_version\", \"statements_total\", \"statements_done\", \"os_user\", \"host\", \"code_version\", \"flags\", started_at, db_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, clock_timestamp() AT TIME ZONE 'UTC', CURRENT_USER) RETURNING id";
 
     private const string MARIADB_ADVANCE = 'UPDATE `app`.`migrations_history` SET statements_done = ? WHERE id = ? AND state = ?';
+
+    private const string MARIADB_PART = 'UPDATE `app`.`migrations_history` SET down_sql = ?, flags = ? WHERE id = ? AND state = ?';
 
     private const string MARIADB_FINISH = 'UPDATE `app`.`migrations_history` SET state = ?, statements_done = ?, duration_ms = ?, error_code = ?, finished_at = UTC_TIMESTAMP(6) WHERE id = ? AND state = ?';
 
@@ -504,6 +507,29 @@ final class HistoryTest extends TestCase
         $this->assertSame([[self::MARIADB_ADVANCE, [2, 12, 'running']]], self::ran($pdo));
     }
 
+    /** What undoes the steps that ran is there instead of what undoes all of them, and the other flags stay. */
+    #[DataProvider('parts')]
+    public function testItSaysThatAnAttemptStoppedBetweenTwoSteps(Engine $engine, string $sql): void
+    {
+        [$history, $pdo] = self::history($engine, [$sql => 1]);
+
+        $history->betweenSteps(12, new Reversal([[new PreparedStatement('DROP TABLE a', [])]], false, true), ['--allow-out-of-order=20261226120000', 'more']);
+        $history->betweenSteps(13, new Reversal());
+
+        $this->assertSame([
+            [$sql, ['{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"DROP TABLE a","parameters":[]}]]}', '["NoDrop off","RightDatabase off","--allow-out-of-order=20261226120000","more","between steps"]', 12, 'running']],
+            [$sql, [RecordedSql::encodeReversal(new Reversal()), '["NoDrop off","RightDatabase off","between steps"]', 13, 'running']],
+        ], self::ran($pdo));
+    }
+
+    /** @return iterable<string, array{Engine, string}> */
+    public static function parts(): iterable
+    {
+        yield 'on MariaDB' => [Engine::MariaDB, self::MARIADB_PART];
+
+        yield 'on PostgreSQL' => [Engine::PostgreSQL, 'UPDATE "migrations"."history" SET down_sql = ?, flags = ? WHERE id = ? AND state = ?'];
+    }
+
     /** @param list<null|int|string> $values */
     #[DataProvider('ends')]
     public function testItSaysHowAnAttemptEnded(Engine $engine, ?Throwable $error, bool $stopped, array $values): void
@@ -548,13 +574,19 @@ final class HistoryTest extends TestCase
 
         $this->expectExceptionObject(new HistoryException('The history `app`.`migrations_history` has no attempt 12 that is running, so how it went on is not recorded.'));
 
-        $change === 'advance' ? $history->advance(12, 1) : $history->finish(12, 1, 5);
+        match ($change) {
+            'advance' => $history->advance(12, 1),
+            'part' => $history->betweenSteps(12, new Reversal()),
+            default => $history->finish(12, 1, 5),
+        };
     }
 
     /** @return iterable<string, array{string, string}> */
     public static function changes(): iterable
     {
         yield 'how far it got' => [self::MARIADB_ADVANCE, 'advance'];
+
+        yield 'where it stopped' => [self::MARIADB_PART, 'part'];
 
         yield 'how it ended' => [self::MARIADB_FINISH, 'finish'];
     }

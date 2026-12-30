@@ -10,7 +10,7 @@
 | [The history](history.md) | the table of what ran on a database: where it is, what it holds, and when it is refused |
 | [What a database has](status.md) | which migrations ran on a database, which are pending, and what would stop a run |
 | [Applying migrations](migrate.md) | when a person is asked, what a run does before the first one, what a failure leaves with a transaction and without, and what to do with a late one |
-| [Undoing migrations](down.md) | how far back to go, who is asked, what is refused, in production above all, and what a failure leaves |
+| [Undoing migrations](down.md) | how far back to go, one that stopped halfway, who is asked, what is refused, in production above all, and what a failure leaves |
 | [What undoes a migration](reversal.md) | the SQL that is recorded to undo one, when there is none, writing a `down()`, and what can erase data |
 | [Settling a migration](resolve.md) | what ran of a migration that stopped halfway, and recording what a person says: that the database has all of a migration, or nothing of it |
 | [A database older than its migrations](baseline.md) | recording which migrations such a database has, where its first tables come from, and what to do after a dump is loaded |
