@@ -1,6 +1,6 @@
 # The history
 
-What ran on a database is in a table of that database: which migrations, by which SQL, what undoes them, and how each attempt ended. [`migrate`](migrate.md) reads it to know what is left to run, and writes it. Nobody else has to.
+What ran on a database is in a table of that database: which migrations, by which SQL, what undoes them, and how each attempt ended. [`migrate`](migrate.md) reads it to know what is left to run, [`down`](down.md) to know what to undo and how, and both write it. Nobody else has to.
 
 ## Where it is
 
@@ -44,19 +44,19 @@ One row for each attempt to apply a migration, or to undo it. What a person says
 | `module`, `version`, `name` | which migration |
 | `direction` | `up` when it applies the migration, `down` when it undoes it. Where a person said it, `up` is that the database has it, and `down` that it does not |
 | `state` | `running`, `done`, `failed`, when it left nothing, or `stopped`, when a part of it is there, or can be. One that is running with no run going on was cut short |
-| `batch` | the run it was part of. A row of [`resolve`](resolve.md) has the one of the attempt that it settles, or a new one when nothing was there of the migration. The rows of a [`baseline`](baseline.md) have a new one together |
+| `batch` | the run it was part of. A row of [`down`](down.md) has the one of the run that applied the migration. A row of [`resolve`](resolve.md) has the one of the attempt that it settles, or a new one when nothing was there of the migration. The rows of a [`baseline`](baseline.md) have a new one together |
 | `checksum`, `file_checksum` | what tells whether the migration [changed since](changes.md) |
 | `dialect`, `dialect_version` | the server, such as `mariadb` and `12.3.4` |
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
 | `down_sql` | [what undoes it](reversal.md#reversal), as JSON too, or `NULL` when nothing does. In a row that undoes it, both are as they were when it was applied |
 | `touched` | `NULL`, for a later release |
 | `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
-| `statements_total`, `statements_done` | how many statements it has, and how many of them ran |
+| `statements_total`, `statements_done` | how many statements there are to run, which in a `down` are those that undo the migration, and how many of them ran |
 | `error_code` | the error that ended it: MariaDB's number, such as `1205`, or PostgreSQL's SQLSTATE, such as `55P03` |
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |
 | `db_user`, `os_user`, `host` | the user of the database, the one of the system, and the machine |
 | `code_version` | the version of the project's code, when the policy has a [`codeVersion()`](policy.md#policy) |
-| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve` or `baseline`, for what [a person said](resolve.md) with one of the two, and `in a transaction`, for one that stopped in one: what ran of it was undone, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
+| `flags` | what the run was given that changes what it may do, as a JSON list: a rule that is off, such as `NoDrop off`, or a [late migration](migrate.md#a-late-migration) that it was told to take. Also `resolve` or `baseline`, for what [a person said](resolve.md) with one of the two, and `in a transaction`, for one that stopped in one: what ran of it was rolled back, but for rows in [a table with no transactions](migrate.md#tables-with-no-transactions) |
 
 The message of an error is not there, since it can have the values of a row in it. The values that a migration writes are, so customers' data and passwords do not belong in one.
 
@@ -93,7 +93,7 @@ In a transaction, a row goes when what ran is undone. `advance()` and `finish()`
 | `$direction` | `Direction::Up` or `Direction::Down` |
 | `$state` | `State::Running`, `State::Done`, `State::Failed` or `State::Stopped` |
 | `$recorded` | the [`RecordedMigration`](changes.md#recordedmigration): what applies it, what undoes it, and on which server |
-| `$total`, `$done` | how many statements it has, and how many of them ran |
+| `$total`, `$done` | how many statements there are to run, and how many of them ran |
 | `$errorCode` | the code of the error, or null |
 | `$startedAt`, `$finishedAt` | when, in UTC. The second is null while it runs |
 | `$flags` | as in the table |

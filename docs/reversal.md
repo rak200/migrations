@@ -1,6 +1,6 @@
 # What undoes a migration
 
-When [`migrate`](migrate.md) applies a migration, it also records the SQL that undoes it, in the [history](history.md) of the database. So that SQL is there when the file was edited since, or is gone. No command runs it yet.
+When [`migrate`](migrate.md) applies a migration, it also records the SQL that undoes it, in the [history](history.md) of the database. So that SQL is there when the file was edited since, or is gone. [`down`](down.md) runs it.
 
 Most migrations have nothing to write for that, since a builder knows what undoes it:
 
@@ -67,7 +67,7 @@ One that is written or corrected after the migration ran is recorded by [`resolv
 
 ## What can erase data
 
-Whether undoing it can erase data is recorded too. All that is not known to keep the data counts:
+Whether undoing it can erase data is recorded too. In production, [`down`](down.md#in-production) refuses to run what can. All that is not known to keep the data counts:
 
 - a table or a column that is dropped, a sequence that is dropped or changed, and a view, a type or a schema that is dropped with `CASCADE`;
 - a column that changes its type, even to a wider one, or that becomes generated, or is no more;

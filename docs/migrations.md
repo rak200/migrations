@@ -23,7 +23,7 @@ return new class implements Migration {
 - It has to give the same steps every time it is called, for years: it is rendered again after it ran, to [notice a change](changes.md). So it uses no date of today, no random value, and no class of the application, which can change.
 - It drops, renames and truncates nothing. The plan [refuses it, and says what to write instead](plan.md#nothing-is-dropped).
 
-[What undoes it](reversal.md) is recorded when it runs, and for most migrations the builders give that. One that says it itself implements [`ReversibleMigration`](reversal.md#reversiblemigration) in the place of `Migration`.
+[What undoes it](reversal.md) is recorded when it runs, for [`down`](down.md), and for most migrations the builders give that. One that says it itself implements [`ReversibleMigration`](reversal.md#reversiblemigration) in the place of `Migration`.
 
 It runs in a transaction where the server can undo it. One for a statement that PostgreSQL refuses in a transaction, such as `VACUUM`, implements [`NonTransactionalMigration`](migrate.md#nontransactionalmigration) in the place of `Migration`.
 

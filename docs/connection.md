@@ -70,7 +70,7 @@ Some databases that differ have the same name:
 - **A physical copy of a PostgreSQL server keeps its identifier**: a backup of its files that was restored, a replica, a copy of its volume. A staging server made that way has production's name until its database is renamed.
 - Two MariaDB servers can have the same hostname.
 
-And some names change: a container gets another hostname each time it is created, unless it has a fixed one, `hostname:` in Compose. Where that cannot be, as in CI, a project can turn [`Rule::RightDatabase`](policy.md#rule) off for the environment.
+And some names change: a container gets another hostname each time it is created, unless it has a fixed one, `hostname:` in Compose. Where that cannot be, as in CI, a project can turn [`Rule::RightDatabase`](policy.md#rule) off for the environment. Nothing notices a wrong database there then, and [`down`](down.md#in-production) can erase its data.
 
 ### What is set
 

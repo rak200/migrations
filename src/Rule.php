@@ -13,7 +13,7 @@ namespace Rak200\Migrations;
  */
 enum Rule
 {
-    /** A migration drops, renames and truncates nothing. */
+    /** A migration drops, renames and truncates nothing. In production, `down` runs nothing that can erase data. */
     case NoDrop;
 
     /** One run at a time: each takes a lock, and one that does not get it changes nothing. */

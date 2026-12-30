@@ -51,15 +51,18 @@ final readonly class RecordedMigration
     }
 
     /**
-     * Every statement that was recorded, in the order they run.
+     * Every statement that was recorded to apply it, or to undo it, in the order they run. When nothing undoes
+     * it, there is none for that.
      *
      * @return list<PreparedStatement>
      *
      * @throws InvalidRecordException when a newer release recorded them, or the text is not whole
      */
-    public function statements(): array
+    public function statements(Direction $direction = Direction::Up): array
     {
-        return Arr::flatMap(RecordedSql::decode($this->sql, $this->target), static fn (array $statements): array => $statements);
+        return $direction === Direction::Up
+            ? Arr::flatMap(RecordedSql::decode($this->sql, $this->target), static fn (array $statements): array => $statements)
+            : $this->reversal()?->statements() ?? [];
     }
 
     /**
@@ -92,5 +95,29 @@ final readonly class RecordedMigration
         return $now->checksum === $this->checksum
             ? null
             : new Difference($file, $edited, $this->statements(), $now->statements());
+    }
+
+    /**
+     * What there is to record of it now, when the file gives the same SQL and something else to undo it, such
+     * as a `down()` written since. Null when that is the same too, or when the SQL is not.
+     *
+     * @internal
+     *
+     * @param Target $target   the server as it is now
+     * @param bool   $isStrict as {@see PlannedMigration} takes it
+     *
+     * @throws InvalidMigrationException when the file cannot be rendered for that server, or its `down()` for any
+     * @throws InvalidRecordException    when what was recorded cannot be read
+     */
+    public function renewed(MigrationFile $file, Target $target, bool $isStrict): ?self
+    {
+        if ($this->compare($file) !== null) {
+            return null;
+        }
+
+        $planned = new PlannedMigration($file, $target, isStrict: $isStrict);
+        $now = self::fromPlan($planned, $planned->reversal());
+
+        return $now->downSql === $this->downSql ? null : $now;
     }
 }

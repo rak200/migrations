@@ -34,7 +34,7 @@ These write the policy. A second call of `history()`, `codeVersion()`, `lockTime
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
 | `history(string $name, bool $ownDatabase)` | where the [history](history.md#where-it-is) is, when not in the usual place |
 | `codeVersion(string\|false\|null $version)` | the version of the project's code, such as its commit, for the [history](history.md#what-it-holds). It can come from `getenv()` too, as in a [`Connection`](connection.md#connection) |
-| `development(string $environment, string ...$others)` | the environments that are for development. Every other one is production, where `migrate`, `resolve` and `baseline` [ask a person first](migrate.md#in-production). So one that is forgotten here costs a question, and no more |
+| `development(string $environment, string ...$others)` | the environments that are for development. Every other one is production, where `migrate`, `resolve` and `baseline` [ask a person first](migrate.md#in-production), and `down` [erases no data](down.md#in-production). So one that is forgotten here costs a question or a refusal, and no more. One that should not be here can cost data |
 | `lockTimeout(string $limit)` | how long a statement [waits for a lock](runs.md#waiting-for-a-lock), such as `4s`, or `none`. Without it, 2 s |
 | `lockTimeoutIn(string $environment, string $limit)` | the same in one environment alone |
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
@@ -91,9 +91,9 @@ Every rule is on until the file turns it off, and no option of a command does th
 
 | Rule | What it asks | What turning it off allows |
 | --- | --- | --- |
-| `Rule::NoDrop` | that a migration [drops, renames and truncates nothing](plan.md#nothing-is-dropped) | all three |
+| `Rule::NoDrop` | that a migration [drops, renames and truncates nothing](plan.md#nothing-is-dropped), and that in production `down` [erases no data](down.md#in-production) | all of that |
 | `Rule::OneRun` | that there is [one run at a time](runs.md#the-lock) | two at once, which can apply the same migration twice |
-| `Rule::RightDatabase` | that the connection names its database, and that the server [gives the same name](connection.md#the-right-database) | any database, such as one in a container that is created on each run |
+| `Rule::RightDatabase` | that the connection names its database, and that the server [gives the same name](connection.md#the-right-database) | any database, such as one in a container that is created on each run. In an environment for development, `down` can then [erase the data of a wrong one](down.md#in-production) |
 | `Rule::StrictMode` | that MariaDB [refuses a value that does not fit](connection.md#what-is-set) | a value cut to fit, with no error |
 
 What keeps the run itself sound is not a rule, and cannot be turned off.

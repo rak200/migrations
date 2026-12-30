@@ -6,7 +6,6 @@ namespace Rak200\Migrations\Tests\Integration;
 
 use Generator;
 use PDO;
-use PDOException;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -26,7 +25,7 @@ use function is_scalar;
 use function preg_replace;
 
 /**
- * That what `migrate` records to undo a migration does undo it, on both servers.
+ * That what `migrate` records to undo a migration does undo it, on both servers, when `down` runs it.
  *
  * @internal
  */
@@ -168,7 +167,7 @@ final class ReversalTest extends CommandTestCase
         $this->assertSame($changed, $this->schema($person));
     }
 
-    /** As the docs say. It fails at its only statement, so nothing is lost. */
+    /** As the docs say. It fails at its only statement, so nothing is lost, and the migration is still there. */
     public function testMariaDbDoesNotDropAnIndexThatAForeignKeyUses(): void
     {
         $person = $this->make(Engine::MariaDB);
@@ -177,12 +176,12 @@ final class ReversalTest extends CommandTestCase
         $this->migrate();
         $changed = $this->schema($person);
 
-        try {
-            $this->undo($person);
-            $this->fail('It dropped the index.');
-        } catch (PDOException $error) {
-            $this->assertSame([1553, $changed], [$error->errorInfo[1] ?? null, $this->schema($person)]);
-        }
+        [$code, , $err] = $this->type('down', calls: self::DEVELOPMENT);
+
+        $this->assertSame([ExitCode::Failed, $changed, ['before 1 up done 3/3', 'change 1 up done 1/1', 'change 1 down failed 0/1']], [$code, $this->schema($person), $this->attempts()]);
+        $this->assertStringStartsWith("20260101000001_change, step 1 of what undoes it: It failed, and nothing was undone.\n\n  DROP INDEX `users_by_team` ON `users`\n\n", $err);
+        $this->assertStringContainsString("applied  YYYY-MM-DD HH:MM UTC  20260101000001_change (undoing it failed, with the error 1553)\n", $this->type('status')[1]);
+        $this->assertSame(ExitCode::Done, $this->type('status --check')[0]);
     }
 
     #[DataProvider('engines')]
@@ -213,21 +212,15 @@ final class ReversalTest extends CommandTestCase
     /** @return array{ExitCode, string, string} */
     private function resolve(string $typed): array
     {
-        return $this->type("resolve {$typed}", calls: "->development('test')");
+        return $this->type("resolve {$typed}", calls: self::DEVELOPMENT);
     }
 
-    /** Runs what was recorded to undo the last migration, says that it is undone, and gives what that was. */
+    /** Undoes the last migration, and gives what was recorded for that. */
     private function undo(PDO $person): Reversal
     {
         $reversal = $this->reversal($person) ?? self::fail('Nothing undoes it.');
-        $database = $this->database($person);
-        $database->set();
 
-        foreach ($reversal->statements() as $statement) {
-            $database->execute($statement);
-        }
-
-        $this->assertSame(ExitCode::Done, $this->resolve('--rolled-back=20260101000001')[0]);
+        $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\n20260101000001_change\n  Undone in N s.\n\nUndone: 1.\n", ''], $this->type('down', calls: self::DEVELOPMENT));
 
         return $reversal;
     }
@@ -235,19 +228,10 @@ final class ReversalTest extends CommandTestCase
     /** What is recorded to undo the last migration. */
     private function reversal(PDO $person): ?Reversal
     {
-        $attempts = new History($this->database($person), $this->policy())->attempts();
+        $policy = Policy::create()->targets('12.3', '18')->turnOff(Rule::RightDatabase);
+        $attempts = new History(new Database(new Connection($person, 'test'), $policy), $policy)->attempts();
 
         return $attempts === [] ? null : $attempts[array_key_last($attempts)]->recorded->reversal();
-    }
-
-    private function database(PDO $person): Database
-    {
-        return new Database(new Connection($person, 'test'), $this->policy());
-    }
-
-    private function policy(): Policy
-    {
-        return Policy::create()->targets('12.3', '18')->turnOff(Rule::RightDatabase);
     }
 
     /** All that is in the database but the history, as text. */

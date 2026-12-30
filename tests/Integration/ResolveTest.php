@@ -83,7 +83,7 @@ final class ResolveTest extends CommandTestCase
 
         $this->assertStringContainsString("pending  YYYY-MM-DD HH:MM UTC  20260101000001_change (undone, recorded by resolve)\n", $this->type('status')[1]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
-        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 3/3', 'next 3 up done 1/1'], $this->attempts());
+        $this->assertSame(['tables 1 up done 2/2', 'change 2 up stopped 1/3', 'change 2 down done 0/0', 'change 3 up done 3/3', 'next 3 up done 1/1'], $this->attempts());
         $this->assertSame([[1], ExitCode::Done], [self::values($person, 'SELECT id FROM notes'), $this->type('status --check')[0]]);
     }
 
@@ -208,7 +208,7 @@ final class ResolveTest extends CommandTestCase
         $this->assertSame(ExitCode::Pending, $this->type('status --check')[0]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
 
-        $this->assertSame(['plans 1 up done 1/1', 'name 1 up done 1/1', 'name 1 down done 0/1', 'name 2 up done 1/1'], $this->attempts());
+        $this->assertSame(['plans 1 up done 1/1', 'name 1 up done 1/1', 'name 1 down done 0/0', 'name 2 up done 1/1'], $this->attempts());
         $this->assertSame([], self::values($person, 'SELECT name FROM plans'), 'The column is there.');
     }
 
@@ -282,7 +282,7 @@ final class ResolveTest extends CommandTestCase
         $this->assertSame($before, $this->attempts());
 
         $this->assertSame([0, "{$question} yes\n\nRecorded: the database does not have 20260101000001_change. None of its SQL ran.\n"], $this->answer('resolve ' . self::ROLLED_BACK, 'yes'));
-        $this->assertSame([...$before, 'change 2 down done 0/3'], $this->attempts());
+        $this->assertSame([...$before, 'change 2 down done 0/0'], $this->attempts());
     }
 
     /** What another person says while one reads the question. */
@@ -299,10 +299,10 @@ final class ResolveTest extends CommandTestCase
         [$code, $out, $err] = $meanwhile(self::ROLLED_BACK);
         $this->assertSame([ExitCode::Failed, "SERVER/migrations_app, test\n\n"], [$code, $out]);
         $this->assertStringContainsString('What was shown is not so any more, so nothing was recorded.', $err);
-        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3'], $this->attempts('change'));
+        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/0'], $this->attempts('change'));
 
         $this->assertSame(ExitCode::Done, $meanwhile(self::APPLIED)[0]);
-        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/3', 'change 3 up done 0/3'], $this->attempts('change'), 'Once, though two people said so.');
+        $this->assertSame(['change 2 up stopped 1/3', 'change 2 down done 0/0', 'change 3 up done 0/3'], $this->attempts('change'), 'Once, though two people said so.');
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0], 'The lock is free.');
     }
 
@@ -338,7 +338,7 @@ final class ResolveTest extends CommandTestCase
         $before = $this->attempts();
 
         $this->assertSame($this->type('resolve'), $this->type('resolve', self::OTHER));
-        $this->assertSame(ExitCode::Failed, $this->type('resolve ' . self::APPLIED, self::OTHER, "->development('test')")[0]);
+        $this->assertSame(ExitCode::Failed, $this->type('resolve ' . self::APPLIED, self::OTHER, self::DEVELOPMENT)[0]);
         $this->assertSame($before, $this->attempts());
     }
 
@@ -375,6 +375,6 @@ final class ResolveTest extends CommandTestCase
      */
     private function say(string $typed): array
     {
-        return $this->type("resolve {$typed}", calls: "->development('test')");
+        return $this->type("resolve {$typed}", calls: self::DEVELOPMENT);
     }
 }

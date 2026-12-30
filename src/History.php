@@ -123,7 +123,7 @@ final readonly class History
                 foreach ($this->last($other) as $attempt) {
                     $file = $files[Printable::name($attempt)] ?? null;
 
-                    if ($file !== null && $attempt->isApplied() && $attempt->total > 0 && $attempt->recorded->compare($file) === null) {
+                    if ($file !== null && $attempt->isApplied() && $attempt->recorded->statements() !== [] && $attempt->recorded->compare($file) === null) {
                         return "The history {$this->table->name} has nothing, and {$other->name}, in the same database, says that " . Printable::name($file)
                             . ' ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table. If it was not, baseline records which ones ran here: --to= takes the version of the last one, or none.';
                     }
@@ -187,7 +187,7 @@ final readonly class History
             'down_sql' => $recorded->downSql,
             'runner_version' => InstalledVersions::getPrettyVersion('rak200/migrations'),
             'sql_builder_version' => InstalledVersions::getPrettyVersion('rak200/sql-builder'),
-            'statements_total' => Arr::count($recorded->statements()),
+            'statements_total' => Arr::count($recorded->statements($direction)),
             'statements_done' => 0,
             // LOGNAME is there in a cron job too, where USER may not be.
             'os_user' => getenv('LOGNAME') ?: getenv('USERNAME') ?: null,

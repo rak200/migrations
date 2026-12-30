@@ -175,35 +175,38 @@ final readonly class Status
     }
 
     /**
-     * One that began, and of which nothing says that all of it ran, or none.
+     * What is left of a migration that stopped halfway, and that nothing runs because of it.
      *
-     * @param bool $isLockOff whether runs take no lock, so that nothing tells one that goes on from one cut short
+     * @internal
+     *
+     * @param null|MigrationFile $file      its file, or null when it has none here
+     * @param bool               $isLockOff whether runs take no lock, so that nothing tells one that goes on
+     *                                      from one cut short
      */
-    private static function begun(?MigrationFile $file, Attempt $attempt, bool $isBusy, bool $isLockOff): MigrationStatus
+    public static function halfway(Attempt $attempt, ?MigrationFile $file, bool $isLockOff): string
     {
-        $name = Printable::name($file ?? $attempt);
-
-        if ($isBusy && $attempt->state === State::Running) {
-            return new MigrationStatus(Standing::Running, $name, $file, $attempt);
-        }
-
         [$how, $next] = $attempt->state === State::Running
             ? [($isLockOff ? ', or a run is at it still, which nothing tells with Rule::OneRun off' : '') . ': it began at ' . Dt::format($attempt->startedAt, 'Y-m-d H:i') . ' UTC, and nothing says that it ended', 'have run too']
             : [': it failed' . ($attempt->errorCode === null ? '' : ' with the error ' . Printable::line($attempt->errorCode)), 'have left something'];
 
         $left = match (true) {
-            Arr::contains($attempt->flags, Attempt::UNDONE) => ', and all was undone but for rows in a table with no transactions',
+            Arr::contains($attempt->flags, Attempt::ROLLED_BACK) => ', and all was rolled back but for rows in a table with no transactions',
             $attempt->done < $attempt->total => ", and the next one can {$next}",
             default => '',
         };
 
-        return new MigrationStatus(
-            Standing::Stopped,
-            $name,
-            $file,
-            $attempt,
-            "{$name} stopped halfway{$how}. It ran {$attempt->done} of {$attempt->total} statements{$left}. Until someone settles it with resolve, no migration runs."
-        );
+        return Printable::name($file ?? $attempt) . ' stopped halfway' . ($attempt->direction === Direction::Down ? ', while it was undone' : '')
+            . "{$how}. It ran {$attempt->done} of {$attempt->total} statements{$left}. Until someone settles it with resolve, no migration runs.";
+    }
+
+    /** One that began, and of which nothing says that all of it ran, or none. */
+    private static function begun(?MigrationFile $file, Attempt $attempt, bool $isBusy, bool $isLockOff): MigrationStatus
+    {
+        $name = Printable::name($file ?? $attempt);
+
+        return $isBusy && $attempt->state === State::Running
+            ? new MigrationStatus(Standing::Running, $name, $file, $attempt)
+            : new MigrationStatus(Standing::Stopped, $name, $file, $attempt, self::halfway($attempt, $file, $isLockOff));
     }
 
     /**
@@ -266,7 +269,7 @@ final readonly class Status
             }
 
             // One with no statement is like any other such, and says nothing of which it was.
-            if ($old->total > 0 && $old->recorded->checksum === $checksums[$server]) {
+            if ($old->recorded->checksum === $checksums[$server] && $old->recorded->statements() !== []) {
                 return $old;
             }
         }

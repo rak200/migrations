@@ -12,7 +12,6 @@ use Rak200\SqlBuilder\Dialect\Dialect;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
 use Rak200\Utils\Iter;
-use Rak200\Utils\Str;
 use Throwable;
 
 /**
@@ -68,7 +67,7 @@ final class PlannedMigration
         $this->migration = $file->load();
         $this->steps = $this->rendered($this->migration->up(...));
         // PostgreSQL has none of those tables.
-        $this->inTransaction = $this->isTransactional($this->steps) && ($target->engine === Engine::PostgreSQL || !$this->mentions($transactionless));
+        $this->inTransaction = $this->isTransactional($this->steps) && ($target->engine === Engine::PostgreSQL || !TransactionlessTables::areIn($transactionless, $this->statements()));
     }
 
     /**
@@ -93,18 +92,6 @@ final class PlannedMigration
     public function statements(): array
     {
         return Arr::flatMap($this->steps, static fn (PlannedStep $step): array => $step->statements);
-    }
-
-    /**
-     * Whether its SQL has one of some names, such as those that {@see TransactionlessTables} gives.
-     *
-     * @internal
-     *
-     * @param list<string> $names
-     */
-    public function mentions(array $names): bool
-    {
-        return TransactionlessTables::areIn($names, Str::join(Arr::map($this->statements(), static fn (PreparedStatement $statement): string => $statement->sql), "\n"));
     }
 
     /**

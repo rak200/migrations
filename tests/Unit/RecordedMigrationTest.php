@@ -7,6 +7,8 @@ namespace Rak200\Migrations\Tests\Unit;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Direction;
+use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Reversal;
@@ -75,6 +77,7 @@ final class RecordedMigrationTest extends TestCase
 
         $this->assertSame('{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 0","parameters":[]}]]}', $recorded->downSql);
         $this->assertSame([['SELECT 0'], false, true], [self::sql($recorded->reversal()?->statements() ?? []), $recorded->reversal()?->inTransaction, $recorded->reversal()?->erases]);
+        $this->assertSame([['SELECT 1', 'SELECT 2', 'SELECT 3'], ['SELECT 0']], [self::sql($recorded->statements(Direction::Up)), self::sql($recorded->statements(Direction::Down))]);
         // What applies it is the same with it and without.
         $this->assertEquals(RecordedMigration::fromPlan($planned), new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql));
     }
@@ -86,7 +89,7 @@ final class RecordedMigrationTest extends TestCase
         foreach ([null, $planned->reversal(), new Reversal(reason: 'why')] as $reversal) {
             $recorded = RecordedMigration::fromPlan($planned, $reversal);
 
-            $this->assertSame([null, null], [$recorded->downSql, $recorded->reversal()]);
+            $this->assertSame([null, null, []], [$recorded->downSql, $recorded->reversal(), $recorded->statements(Direction::Down)]);
         }
     }
 
@@ -112,6 +115,73 @@ final class RecordedMigrationTest extends TestCase
         $recorded = $this->record(self::BODY);
 
         $this->assertNull($recorded->compare($this->folder->migration(self::BODY, down: 'yield 1;')));
+    }
+
+    /**
+     * @param null|string $then the body of its `down()` when it was recorded, or null for none
+     * @param string      $up   the body of its `up()` now
+     * @param null|string $down the same, of its `down()`
+     */
+    #[DataProvider('renewals')]
+    public function testItSaysWhatThereIsToRecordAgain(?string $then, string $up, ?string $down, bool $isNew): void
+    {
+        $planned = new PlannedMigration($this->folder->migration(self::BODY, down: $then), new Target(new MariaDbDialect('12.3.1')));
+        $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
+        $file = $this->folder->migration($up, down: $down);
+
+        $renewed = $recorded->renewed($file, $target = self::target(), true);
+
+        if (!$isNew) {
+            $this->assertNull($renewed);
+
+            return;
+        }
+
+        $now = new PlannedMigration($file, $target);
+        $this->assertEquals(RecordedMigration::fromPlan($now, $now->reversal()), $renewed);
+        $this->assertSame([$target, $recorded->checksum], [$renewed?->target, $renewed?->checksum]);
+    }
+
+    /** @return iterable<string, array{?string, string, ?string, bool}> */
+    public static function renewals(): iterable
+    {
+        [$one, $other] = ["yield new RawSql('SELECT 0');", "yield new RawSql('SELECT 9');"];
+
+        yield 'a down() written since' => [null, self::BODY, $one, true];
+
+        yield 'another one' => [$one, self::BODY, $other, true];
+
+        yield 'one that is not there any more' => [$one, self::BODY, null, true];
+
+        yield 'the same' => [$one, self::BODY . ' // Again.', $one, false];
+
+        yield 'none, as before' => [null, self::BODY, null, false];
+
+        yield 'other SQL to apply it too' => [$one, "yield new RawSql('SELECT 1');", $other, false];
+
+        yield 'no SQL to apply it' => [$one, 'yield 1;', $other, false];
+    }
+
+    /** With the rule off, a server cuts a value that does not fit, so the same `down()` can erase data. */
+    public function testWhetherTheServerIsStrictIsAPartOfWhatIsRecordedAgain(): void
+    {
+        $column = "Column::create('note', DataType::Int)";
+        $file = $this->folder->migration(self::BODY, down: "yield Table::alter('users')->modifyColumn({$column}->nullable(false), {$column});");
+        $planned = new PlannedMigration($file, $target = self::target());
+        $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
+
+        $this->assertNull($recorded->renewed($file, $target, true));
+        $this->assertSame([false, true], [$recorded->reversal()?->erases, $recorded->renewed($file, $target, false)?->reversal()?->erases]);
+    }
+
+    public function testADownThatCannotBeRenderedIsNotRecordedAgain(): void
+    {
+        $recorded = $this->record(self::BODY);
+        $file = $this->folder->migration(self::BODY, down: 'yield 1;');
+
+        $this->expectExceptionObject(new InvalidMigrationException("{$file->path}, step 1 of down(): A step is a builder of a statement, or a RawSql, and this is int."));
+
+        $recorded->renewed($file, self::target(), true);
     }
 
     public function testAnEditThatGivesOtherSqlIsADifference(): void

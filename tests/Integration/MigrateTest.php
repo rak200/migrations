@@ -518,7 +518,7 @@ final class MigrateTest extends CommandTestCase
         [$code, , $err] = $this->type('migrate', self::OTHER);
 
         $this->assertSame([ExitCode::Failed, ['2 stopped 0/1']], [$code, $this->rows()]);
-        $this->assertStringStartsWith('PROJECT/migrations/20260101000001_change.php, step 1: It failed, and rows that the migration wrote to a table with no transactions stay. ' . self::BLOCKED, $err);
+        $this->assertStringStartsWith('PROJECT/migrations/20260101000001_change.php, step 1: It failed, and rows that it wrote to a table with no transactions stay. ' . self::BLOCKED, $err);
         $this->assertSame(['1 3'], self::values($this->administrator(Engine::MariaDB, self::DATABASE), "SELECT CONCAT((SELECT COUNT(*) FROM logged), ' ', (SELECT COUNT(*) FROM aria_logs))"));
         $this->assertSame(ExitCode::Failed, $this->type('status --check', self::OTHER)[0]);
         $this->assertSame([ExitCode::Failed, <<<'SQL'
@@ -526,7 +526,7 @@ final class MigrateTest extends CommandTestCase
 
             -- 20260101000001_change stopped halfway: it failed with the error 1062.
 
-            -- This was undone, but for rows in a table with no transactions:
+            -- This was rolled back, but for rows in a table with no transactions:
             INSERT INTO `logged` (`id`) VALUES (2), (1);
 
 

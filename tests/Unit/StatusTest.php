@@ -209,7 +209,7 @@ final class StatusTest extends TestCase
 
     public function testOnesThatGiveNoSqlAreNotTakenForOneAnother(): void
     {
-        $status = new Status(self::target(), [$this->file(1, 'new', null, 'return [];')], [self::ran($this->file(0, 'old', null, 'return [];'), total: 0)]);
+        $status = new Status(self::target(), [$this->file(1, 'new', null, 'return [];')], [self::ran($this->file(0, 'old', null, 'return [];'))]);
 
         $this->assertSame(['missing 20260101000000_old', 'pending 20260101000001_new'], self::standings($status));
         $this->assertSame([], $status->errors);
@@ -345,12 +345,12 @@ final class StatusTest extends TestCase
      * @param list<string> $flags
      */
     #[DataProvider('begun')]
-    public function testOneThatBegan(State $state, int $done, ?string $code, bool $isBusy, array $off, string $standing, string $error, array $flags = []): void
+    public function testOneThatBegan(State $state, int $done, ?string $code, bool $isBusy, array $off, string $standing, string $error, array $flags = [], Direction $direction = Direction::Up): void
     {
         $file = $this->file(0, 'a', 'blog');
 
         foreach ([[$file], []] as $files) {
-            $status = new Status(self::target(), $files, [self::ran($file, $state, done: $done, total: 3, code: $code, flags: $flags)], $off, $isBusy);
+            $status = new Status(self::target(), $files, [self::ran($file, $state, $direction, done: $done, total: 3, code: $code, flags: $flags)], $off, $isBusy);
 
             $this->assertSame(["{$standing} blog/20260101000000_a"], self::standings($status));
             $this->assertSame($error === '' ? [] : ["blog/20260101000000_a stopped halfway{$error} Until someone settles it with resolve, no migration runs."], $status->errors);
@@ -358,7 +358,7 @@ final class StatusTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{0: State, 1: int, 2: ?string, 3: bool, 4: list<Rule>, 5: string, 6: string, 7?: list<string>}> */
+    /** @return iterable<string, array{0: State, 1: int, 2: ?string, 3: bool, 4: list<Rule>, 5: string, 6: string, 7?: list<string>, 8?: Direction}> */
     public static function begun(): iterable
     {
         yield 'a run is at it' => [State::Running, 1, null, true, [], 'running', ''];
@@ -373,9 +373,25 @@ final class StatusTest extends TestCase
 
         yield 'it failed, while a run is going on' => [State::Stopped, 2, null, true, [], 'stopped', ': it failed. It ran 2 of 3 statements, and the next one can have left something.'];
 
-        yield 'it failed in a transaction' => [State::Stopped, 2, '1062', false, [], 'stopped', ': it failed with the error 1062. It ran 2 of 3 statements, and all was undone but for rows in a table with no transactions.', ['in a transaction']];
+        yield 'it failed in a transaction' => [State::Stopped, 2, '1062', false, [], 'stopped', ': it failed with the error 1062. It ran 2 of 3 statements, and all was rolled back but for rows in a table with no transactions.', ['in a transaction']];
 
-        yield 'its transaction failed at the end' => [State::Stopped, 3, null, false, [], 'stopped', ': it failed. It ran 3 of 3 statements, and all was undone but for rows in a table with no transactions.', ['NoDrop off', 'in a transaction']];
+        yield 'its transaction failed at the end' => [State::Stopped, 3, null, false, [], 'stopped', ': it failed. It ran 3 of 3 statements, and all was rolled back but for rows in a table with no transactions.', ['NoDrop off', 'in a transaction']];
+
+        yield 'a run undoes it' => [State::Running, 1, null, true, [], 'running', '', [], Direction::Down];
+
+        yield 'no run is undoing it' => [State::Running, 1, null, false, [Rule::OneRun], 'stopped', ', while it was undone, or a run is at it still, which nothing tells with Rule::OneRun off: it began at 2026-12-26 14:18 UTC, and nothing says that it ended. It ran 1 of 3 statements, and the next one can have run too.', [], Direction::Down];
+
+        yield 'undoing it failed' => [State::Stopped, 1, '1451', false, [], 'stopped', ', while it was undone: it failed with the error 1451. It ran 1 of 3 statements, and the next one can have left something.', [], Direction::Down];
+    }
+
+    /** For the other commands that do not go on with it, and may not have read its file. */
+    public function testWhatIsLeftOfOneIsSaidInTheSameWords(): void
+    {
+        $file = $this->file(0, 'a', 'blog');
+        $attempt = self::ran($file, State::Stopped, Direction::Down, done: 1, total: 3, code: '1146');
+
+        $this->assertSame('blog/20260101000000_a stopped halfway, while it was undone: it failed with the error 1146. It ran 1 of 3 statements, and the next one can have left something. Until someone settles it with resolve, no migration runs.', Status::halfway($attempt, null, false));
+        $this->assertSame(new Status(self::target(), [$file], [$attempt])->errors, [Status::halfway($attempt, $file, false)]);
     }
 
     public function testAPendingOneHasToBeOneThatThePlanTakes(): void

@@ -126,15 +126,6 @@ final class PlannedMigrationTest extends TestCase
         $this->assertSame(['SELECT 1', 'SELECT 2', 'SELECT 3'], array_map(static fn (PreparedStatement $statement): string => $statement->sql, $migration->statements()));
     }
 
-    public function testItSaysWhetherItsSqlHasAName(): void
-    {
-        $migration = new PlannedMigration($this->folder->migration("yield new RawSql('SELECT * FROM plans'); yield new RawSql('SELECT * FROM logs');"), self::target());
-
-        $this->assertSame([true, true, false, false], [$migration->mentions(['logs']), $migration->mentions(['users', 'plans']), $migration->mentions(['users']), $migration->mentions([])]);
-        // Two statements make no word together.
-        $this->assertFalse($migration->mentions(['plansSELECT']));
-    }
-
     #[DataProvider('refusals')]
     public function testItNamesTheFileAndTheStepItCannotRender(string $body, int $step, string $message): void
     {

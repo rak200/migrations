@@ -1,6 +1,6 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last six use a database:
+`vendor/bin/migrations` takes a verb. Only the last seven use a database:
 
 | Verb | What it does |
 | --- | --- |
@@ -8,6 +8,7 @@
 | [`sql`](#sql) | prints the SQL of every migration, for one of the servers |
 | [`lint`](#lint) | checks every migration for every server, and warns of what is risky |
 | [`migrate`](#migrate) | applies the migrations that are pending |
+| [`down`](#down) | undoes the last migration that was applied, or all that was applied after one |
 | [`status`](#status) | says which migrations a database has, and which are pending |
 | [`resolve`](#resolve) | shows what ran of a migration that stopped halfway, and records what a person says of it |
 | [`baseline`](#baseline) | records which migrations a database has already, when it is older than them |
@@ -68,6 +69,17 @@ It applies what is pending, and stops at the first migration that fails. In [pro
 With `--dry-run`, it prints the SQL of what is pending, and runs nothing. Unlike [`sql`](#sql), that is only what the database does not have yet, written for its very version.
 
 `--connection=` and `-v` are as in [`status`](#status), and [its other options](migrate.md#its-options) are for a wait and for a late migration.
+
+## `down`
+
+```
+vendor/bin/migrations down
+vendor/bin/migrations down --connection=production --to=20261217090000
+```
+
+It undoes the last migration that was applied, with what was recorded then. With `--batch` it undoes all that the last run applied, and with `--to=` all that was applied after a version, or everything with `--to=none`. A person at a terminal is asked first, and in [production](down.md#in-production) nothing that can erase data is undone. [What it refuses](down.md#what-is-refused), and what a failure leaves, is on a page of its own.
+
+With `--dry-run`, it prints the SQL that would run, and runs nothing. `--connection=` and `-v` are as in [`status`](#status), and `--lock-timeout=` is as in `migrate`.
 
 ## `status`
 
@@ -136,6 +148,7 @@ What the verbs do is in classes, for a project that already has a console:
 | [`Folders::create()`](migrations.md#folders) | writes a new migration |
 | [`Plan`](plan.md) | holds the statements that `sql` prints |
 | [`Runner`](migrate.md#runner) | applies what is pending |
+| [`Reverter`](down.md#reverter) | undoes what was applied |
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
 | [`Resolver`](resolve.md#resolver) | records that a database has a migration, or that it does not, and [which ones an older database has](baseline.md#resolverbaseline) |
@@ -160,8 +173,8 @@ exit($console->run(['bin/app', 'lint'])->value);
 | --- | --- |
 | `Closure $out` | writes what a verb gives |
 | `Closure $err` | writes what went wrong, and a question |
-| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then, in production, `migrate` [asks nobody](migrate.md#in-production), and `resolve` and `baseline` [record nothing](resolve.md#in-production) |
-| `array $command` | what starts this same console in another process, so that `migrate` has [a `watch` beside it](runs.md#what-a-run-waits-for). A verb and its options go after it. Without it there is none |
+| `?Closure $read` | gives the line that a person types, or is null where there is no terminal. Then, in production, `migrate` [asks nobody](migrate.md#in-production), `down` [undoes nothing](down.md#who-is-asked), and `resolve` and `baseline` [record nothing](resolve.md#in-production) |
+| `array $command` | what starts this same console in another process, so that `migrate` and `down` have [a `watch` beside them](runs.md#what-a-run-waits-for). A verb and its options go after it. Without it there is none |
 | `?Closure $pause` | for a test, takes the place of `usleep()` |
 
 The first argument of `run()` is the name of the program, which the messages repeat in the next command to type. An `InvalidCommandException` is what `Console` uses inside for something typed wrong, and never leaves it.

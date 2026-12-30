@@ -9,6 +9,7 @@ The record is in the [history](history.md) of the database, and [`status`](statu
 What there is to record of a migration of a [plan](plan.md):
 
 ```php
+use Rak200\Migrations\Direction;
 use Rak200\Migrations\RecordedMigration;
 
 $migration = $plan->migrations[0];
@@ -20,8 +21,9 @@ $recorded->fileChecksum; // the SHA-256 of its file
 $recorded->sql;          // the statements and the values themselves, as JSON
 $recorded->downSql;      // what undoes it, as JSON too, or null when nothing does
 
-$recorded->statements(); // the statements, as a PreparedStatement each
-$recorded->reversal();   // what undoes it, as a Reversal, or null
+$recorded->statements();                // the statements, as a PreparedStatement each
+$recorded->statements(Direction::Down); // the ones that undo it, or none
+$recorded->reversal();                  // what undoes it, as a Reversal, or null
 ```
 
 `compare()` renders the file as it is now, for the server and the version recorded. It gives a `Difference`, or null when the SQL is the same:
@@ -37,7 +39,7 @@ if ($difference !== null) {
 - An edit that gives the same SQL is no difference: a comment, or other builders that write the same.
 - A value counts with its type: `1`, `1.0` and `'1'` are three values.
 - Line endings do not count, since they come from how a file was checked out.
-- [What undoes it](reversal.md) does not count either. When only that is new, [`resolve --applied=`](resolve.md#other-uses) records it.
+- [What undoes it](reversal.md) does not count either. When only that is new, [`resolve --applied=`](resolve.md#other-uses) records it. `renewed()`, which gives what there is to record then, is internal, and can change in any release.
 
 ## `Difference`
 

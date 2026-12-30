@@ -75,7 +75,7 @@ While a person reads, another one can record something, or a file can change. So
 
 Each migration that the database has gets a [row](history.md#what-it-holds), with `baseline` in its `flags`, and who said it. All of them are there, or none. With `--to=none`, each migration gets one that says that the database does not have it, since a history with no rows says nothing. In the output of [`status`](status.md), their lines end in `(recorded by baseline)`.
 
-A row has the SQL that the file gives now. So the file has to stay as it is, as that of [any migration that ran](changes.md). [What would undo it](reversal.md) is not recorded, since that would remove tables that are older than the migrations.
+A row has the SQL that the file gives now. So the file has to stay as it is, as that of [any migration that ran](changes.md). [What would undo it](reversal.md) is not recorded, since that would remove tables that are older than the migrations. So [`down`](down.md#what-is-refused) goes back as far as these, and no further.
 
 ## How it ends
 

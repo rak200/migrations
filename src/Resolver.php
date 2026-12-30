@@ -182,15 +182,12 @@ final readonly class Resolver
         }
 
         if ($attempt?->isApplied() === true) {
-            // What undoes it can be new in the file, such as a down() written since. After baseline, the tables
-            // are older than the migration, and nothing may drop them.
-            if ($migration instanceof Attempt || Arr::contains($attempt->flags, Attempt::BASELINED) || $attempt->recorded->compare($migration) !== null) {
-                return null;
-            }
+            // After baseline, the tables are older than the migration, and nothing may drop them.
+            $recorded = $migration instanceof Attempt || Arr::contains($attempt->flags, Attempt::BASELINED)
+                ? null
+                : $attempt->recorded->renewed($migration, $this->database->target, $this->isStrict());
 
-            $recorded = $this->recorded($migration);
-
-            return $recorded->downSql === $attempt->recorded->downSql ? null : new Resolution($migration, $attempt, true, $recorded);
+            return $recorded === null ? null : new Resolution($migration, $attempt, true, $recorded);
         }
 
         $recorded = $this->recorded($migration);
@@ -249,10 +246,15 @@ final readonly class Resolver
             return $migration->recorded;
         }
 
-        $isStrict = !Arr::contains($this->policy->off($this->database->environment), Rule::StrictMode);
-        $planned = new PlannedMigration($migration, $this->database->target, isStrict: $isStrict);
+        $planned = new PlannedMigration($migration, $this->database->target, isStrict: $this->isStrict());
 
         return RecordedMigration::fromPlan($planned, $planned->reversal());
+    }
+
+    /** Whether the server refuses a value that does not fit, which is a part of what can erase data. */
+    private function isStrict(): bool
+    {
+        return !Arr::contains($this->policy->off($this->database->environment), Rule::StrictMode);
     }
 
     /** Adds the attempts. In a transaction, nobody sees one before all of them ended. */
