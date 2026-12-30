@@ -13,25 +13,26 @@ pending                        20261218101500_add_plan_to_users
 Migrations: 3. Pending: 1. Warnings: 0. Errors: 0.
 ```
 
-The time is when the last attempt of the migration began.
+The time is when the last attempt began, to apply the migration or to [undo it](down.md).
 
 ## Where a migration stands
 
 | | What it means | Does it stop a run? |
 | --- | --- | --- |
-| `applied` | it ran, and its file gives the same SQL | no |
-| `pending` | it has not run, or what it did was undone. One that failed and left nothing is pending too, and its line says so | only when [the plan refuses it](plan.md#what-it-refuses) |
+| `applied` | it ran, and its file gives the same SQL. One that could not be undone, and changed nothing, is applied still, and its line says so | no |
+| `pending` | it has not run, or it was undone. One that failed and left nothing is pending too. The line says which of them it is | only when [the plan refuses it](plan.md#what-it-refuses) |
 | `late` | it is pending, and one with a later version ran before it, in any module | yes, unless [the run is told to take it](migrate.md#a-late-migration) |
 | `renamed` | it is pending, and its SQL is that of one that ran and has no file any more. Under another name it would run again | yes, until the file has its name back, or [the new one is recorded](resolve.md#other-uses) |
 | `edited` | it ran, and its file was edited since and gives [other SQL](changes.md) | yes |
 | `changed` | it ran, and gives other SQL now, though nobody edited its file | yes |
 | `missing` | it ran, and has no file. This code is older than the database, or the file is gone | no. It is a warning |
-| `running` | a run is at it now | no |
-| `stopped` | it stopped halfway, and a part of it is there, or can be | yes, until someone [settles it](resolve.md) |
+| `running` | a run is at it now, to apply it or to undo it | no |
+| `stopped` | it stopped halfway, while it was applied or undone, and a part of it is there, or can be | yes, until someone [settles it](resolve.md) |
 
 - **A run that is going on is known by its [lock](runs.md#the-lock).** When the lock is free, what the history still has as running was cut short, and is `stopped`. With [`Rule::OneRun`](policy.md#rule) off there is no lock, and the message says that a run can be at it still.
 - **On PostgreSQL, a migration in a transaction is `pending` until it ends**, since nobody else sees its row before that. If its runner dies, the server undoes all of it, and it is pending again.
-- **What a person said is marked.** The line of a migration that [`resolve`](resolve.md) recorded ends in `(recorded by resolve)`, and of one that [`baseline`](baseline.md) did, in `(recorded by baseline)`.
+- **What `down` did is marked.** A line ends in `(undone)`, in `(undoing it)` while that goes on or when it stopped halfway, or in `(undoing it failed, with the error 1553)` when it changed nothing.
+- **What a person said is marked too.** The line of a migration that [`resolve`](resolve.md) recorded ends in `(recorded by resolve)`, and of one that [`baseline`](baseline.md) did, in `(recorded by baseline)`.
 
 One more thing stops a run: **a database that has tables, and no history of what made them**, or one with no rows, when something is pending. The first migrations would make tables that are there already. [`baseline`](baseline.md) records which migrations the database has. These tables do not count:
 
@@ -75,7 +76,7 @@ foreach ($status->migrations as $migration) {
 | `pending()` | the [`MigrationFile`](migrations.md#migrationfile) of each one that has not run, in the order they would |
 | `isDone()` | whether nothing that this code has is left to run, and nothing is wrong |
 
-The constructor compares files and attempts that come from somewhere else, such as a test, and asks no server.
+The constructor compares files and attempts that come from somewhere else, such as a test, and asks no server. `halfway()`, which says what is left of one that stopped, is internal, and can change in any release.
 
 ### `MigrationStatus`
 

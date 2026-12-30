@@ -38,9 +38,17 @@ final class MigrationStatusTest extends TestCase
 
         yield 'it ran' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Applied, self::ran(State::Done)];
 
-        yield 'it was not undone' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Applied, self::ran(State::Failed, Direction::Down, '1205')];
+        yield 'it was not undone' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a (undoing it failed)', Standing::Applied, self::ran(State::Failed, Direction::Down)];
+
+        yield 'the server did not undo it' => ['edited   2026-12-26 14:18 UTC  blog/20260101000000_a (undoing it failed, with the error 12\u{A}05)', Standing::Edited, self::ran(State::Failed, Direction::Down, "12\n05")];
 
         yield 'it stopped halfway' => ['stopped  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Stopped, self::ran(State::Stopped, code: '1205')];
+
+        yield 'it stopped halfway while it was undone' => ['stopped  2026-12-26 14:18 UTC  blog/20260101000000_a (undoing it)', Standing::Stopped, self::ran(State::Stopped, Direction::Down, '1205')];
+
+        yield 'a run is at it' => ['running  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Running, self::ran(State::Running)];
+
+        yield 'a run undoes it' => ['running  2026-12-26 14:18 UTC  blog/20260101000000_a (undoing it)', Standing::Running, self::ran(State::Running, Direction::Down)];
 
         yield 'it was undone' => ['pending  2026-12-26 14:18 UTC  blog/20260101000000_a (undone)', Standing::Pending, self::ran(State::Done, Direction::Down)];
 

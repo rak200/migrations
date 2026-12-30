@@ -92,7 +92,7 @@ final class BaselineTest extends CommandTestCase
         $this->assertStringContainsString("\npending  YYYY-MM-DD HH:MM UTC  20260101000002_price (recorded by baseline)\n", $out);
         $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\nThe history says that already, so there is nothing to record.\n", ''], $this->say('none'));
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
-        $this->assertSame([['price 1 down done 0/1', 'price 2 up done 1/1'], ['1: 5']], [$this->attempts(), self::values($person, "SELECT CONCAT(id, ': ', price) FROM plans")]);
+        $this->assertSame([['price 1 down done 0/0', 'price 2 up done 1/1'], ['1: 5']], [$this->attempts(), self::values($person, "SELECT CONCAT(id, ': ', price) FROM plans")]);
     }
 
     /** Then a run would find it edited, as after any other. */
@@ -125,7 +125,7 @@ final class BaselineTest extends CommandTestCase
         $this->assertSame(ExitCode::Done, $this->say('20260101000000')[0], 'It says the same.');
         $this->assertSame($before, $this->attempts());
 
-        $this->assertSame(ExitCode::Done, $this->type('resolve --applied=20260101000001', calls: "->development('test')")[0]);
+        $this->assertSame(ExitCode::Done, $this->type('resolve --applied=20260101000001', calls: self::DEVELOPMENT)[0]);
         $this->assertSame(ExitCode::Done, $this->type('migrate')[0]);
         $this->assertSame(['plans 1 up done 0/1', 'notes 2 up done 0/1', 'price 3 up done 1/1'], $this->attempts());
     }
@@ -144,9 +144,9 @@ final class BaselineTest extends CommandTestCase
         $this->assertSame([ExitCode::Failed, ['plans 1 up stopped 1/2']], [$code, $this->attempts()]);
         $this->assertStringStartsWith("20260101000000_plans stopped halfway, so resolve has to settle it first.\n", $err);
 
-        $this->assertSame(ExitCode::Done, $this->type('resolve --rolled-back=20260101000000', calls: "->development('test')")[0]);
+        $this->assertSame(ExitCode::Done, $this->type('resolve --rolled-back=20260101000000', calls: self::DEVELOPMENT)[0]);
         $this->assertSame(ExitCode::Done, $this->say('20260101000000')[0]);
-        $this->assertSame(['plans 1 up stopped 1/2', 'plans 1 down done 0/2', 'plans 2 up done 0/2'], $this->attempts());
+        $this->assertSame(['plans 1 up stopped 1/2', 'plans 1 down done 0/0', 'plans 2 up done 0/2'], $this->attempts());
         $this->assertSame([ExitCode::Done, "SERVER/migrations_app, test\n\nNothing is pending.\n", ''], $this->type('migrate'));
     }
 
@@ -161,7 +161,7 @@ final class BaselineTest extends CommandTestCase
         $this->assertSame([ExitCode::Failed, []], [$code, $this->tables()]);
         $this->assertStringStartsWith("The migrations up to 20260101000000 make a table, and the database SERVER/migrations_app has none. So it does not have all of them.\n", $err);
         $this->assertSame([ExitCode::Done, ExitCode::Done], [$this->say('none')[0], $this->type('migrate')[0]]);
-        $this->assertSame(['plans 1 down done 0/1', 'plans 2 up done 1/1'], $this->attempts());
+        $this->assertSame(['plans 1 down done 0/0', 'plans 2 up done 1/1'], $this->attempts());
     }
 
     /** As where each client has a history, and the same migrations. */
@@ -308,7 +308,7 @@ final class BaselineTest extends CommandTestCase
         $this->older($engine);
         $before = $this->tables();
 
-        [$code, , $err] = $this->type('baseline --to=20260101000001', self::OTHER, "->development('test')");
+        [$code, , $err] = $this->type('baseline --to=20260101000001', self::OTHER, self::DEVELOPMENT);
 
         $this->assertSame([ExitCode::Failed, $before], [$code, $this->tables()]);
         $this->assertMatchesRegularExpression('~^The history \S+ cannot be made, and without it nothing runs\. The server says: SQLSTATE\[(42000|42501)\]~', $err);
@@ -339,6 +339,6 @@ final class BaselineTest extends CommandTestCase
      */
     private function say(string $to, string $calls = ''): array
     {
-        return $this->type("baseline --to={$to}", calls: "->development('test'){$calls}");
+        return $this->type("baseline --to={$to}", calls: self::DEVELOPMENT . $calls);
     }
 }

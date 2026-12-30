@@ -7,6 +7,7 @@ namespace Rak200\Migrations\Tests\Unit\Exception;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Exception\FailedMigrationException;
+use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\State;
 use RuntimeException;
 
@@ -16,13 +17,14 @@ use RuntimeException;
 #[CoversClass(FailedMigrationException::class)]
 final class FailedMigrationExceptionTest extends TestCase
 {
-    public function testItSaysHowTheHistoryHasItAndWhatItFailedWith(): void
+    public function testItSaysWhichOneItIsHowTheHistoryHasItAndWhatItFailedWith(): void
     {
+        $file = new MigrationFile('20260101000000_a.php');
         $cause = new RuntimeException('no');
 
-        $error = new FailedMigrationException('It failed.', State::Stopped, $cause);
+        $error = new FailedMigrationException('It failed.', $file, State::Stopped, $cause);
 
-        $this->assertSame(['It failed.', State::Stopped, $cause], [$error->getMessage(), $error->state, $error->getPrevious()]);
-        $this->assertNull(new FailedMigrationException('It failed.', null, $cause)->state);
+        $this->assertSame(['It failed.', $file, State::Stopped, $cause], [$error->getMessage(), $error->migration, $error->state, $error->getPrevious()]);
+        $this->assertNull(new FailedMigrationException('It failed.', $file, null, $cause)->state);
     }
 }

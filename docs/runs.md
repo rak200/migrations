@@ -1,6 +1,6 @@
 # One run at a time
 
-A run [applies migrations](migrate.md) to a database. While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. The run says what it waits for, and `cancel` stops it from another terminal.
+A run [applies migrations](migrate.md) to a database, or [undoes them](down.md). While one is going on, a lock keeps a second one out. A statement that waits for a table gives up before the site stops behind it. The run says what it waits for, and `cancel` stops it from another terminal.
 
 ## The lock
 
@@ -8,7 +8,7 @@ A run takes an advisory lock before it reads the [history](history.md) for its p
 
 > Another run is going on in db-1/app, so nothing ran. It is of deployer from 10.0.0.5, in session 61.
 
-With nothing pending a run takes no lock, and exits 0 even while another one goes on. [`resolve`](resolve.md) and [`baseline`](baseline.md) take it too, to record what a person says.
+With nothing pending `migrate` takes no lock, and exits 0 even while another run goes on. [`resolve`](resolve.md) and [`baseline`](baseline.md) take it too, to record what a person says.
 
 - There is one lock for each history. Two projects in one database, each with [its own](history.md#where-it-is), can run at the same time.
 - The server frees it when the session ends, however it ends. When a runner is killed, that is at once, or when the statement that it left on the server ends.
@@ -27,7 +27,7 @@ The [policy file](policy.md#policy) says another limit, for every environment or
 ->lockTimeoutIn('production', '1s')
 ```
 
-It is in seconds. `none` is no limit, for an application in maintenance. For one run alone, `migrate` takes `--lock-timeout=`.
+It is in seconds. `none` is no limit, for an application in maintenance. For one run alone, `migrate` and `down` take `--lock-timeout=`.
 
 A statement that gave up is tried again after 1 s, then 2 s and then 4 s, and the sessions behind it pass meanwhile. The fourth time that it gives up, it fails.
 
@@ -47,7 +47,7 @@ new Database($policy->connection(), $policy, new LockTimeout('10s'));
 
 ## What a run waits for
 
-PHP stands still while a statement runs. So `migrate` starts a `watch` beside it, a process of its own that writes to the same output:
+PHP stands still while a statement runs. So `migrate` and `down` start a `watch` beside them, a process of its own that writes to the same output:
 
 ```
 20261218101500_add_plan_to_users
@@ -114,4 +114,4 @@ These classes are internal, and can change in any release:
 | `RunCancel` | what `cancel` does (`stop()`) |
 | `Retries` | runs a statement (`statement()`) or work in a transaction (`transaction()`), again when it gave up (`gaveUp()`), and says whether a failure left nothing (`leftNothing()`) or left rows (`hasLeftRows()`) |
 
-So is `--beside=`, the option of `watch` that `migrate` starts it with.
+So is `--beside=`, the option of `watch` that a run starts it with.

@@ -1,6 +1,6 @@
 # Settling a migration
 
-While a migration is [stopped halfway](migrate.md#in-a-transaction-or-not), no run starts. What is there of it, only a person can tell. `resolve` shows what ran, and records what the person says: that the database has all of the migration, or nothing of it.
+While a migration is [stopped halfway](migrate.md#in-a-transaction-or-not), no run starts, to apply or to undo anything. What is there of it, only a person can tell. `resolve` shows what ran, and records what the person says: that the database has all of the migration, or nothing of it.
 
 It runs none of the SQL, and looks at no table. So finish the migration by hand, or undo it, and only then say so.
 
@@ -44,6 +44,13 @@ Correct the file first, when that is what failed. In the example the index is of
 Where both are as easy, undo it. The migration then runs whole, as it does on every other database.
 
 Each takes the version, or `blog/20261218101500` for the one of a module. Where the version is enough to tell which migration it is, the module can be left out.
+
+### One that stopped while it was undone
+
+A [`down`](down.md#when-it-fails) can stop halfway too. The SQL that is shown is then what undoes the migration, and the two ways out mean the same as above:
+
+- **`--rolled-back=`** when the database has nothing of the migration, such as after you undo the rest by hand. The next `migrate` applies it again.
+- **`--applied=`** when the database has all of it, such as after you make again by hand what went. The next `down` runs all that undoes it, from the first statement. That is what its file gives now, so correct its [`down()`](reversal.md#reversiblemigration) first, when that is what failed.
 
 ## In production
 

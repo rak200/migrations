@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use Closure;
-use PDOException;
 use Rak200\Migrations\Exception\BusyException;
 use Rak200\Migrations\Exception\ChangedPlanException;
 use Rak200\Migrations\Exception\FailedMigrationException;
@@ -15,10 +14,6 @@ use Rak200\Migrations\Exception\InvalidRecordException;
 use Rak200\Migrations\Exception\RefusedException;
 use Rak200\Utils\Arr;
 use Rak200\Utils\Str;
-use RuntimeException;
-use Throwable;
-
-use function hrtime;
 
 /**
  * Applies the migrations that are pending to a database, one run at a time.
@@ -31,8 +26,6 @@ use function hrtime;
  */
 final readonly class Runner
 {
-    private const string BLOCKED = ' Until someone settles it with resolve, no migration runs.';
-
     private History $history;
 
     private RunLock $lock;
@@ -119,9 +112,10 @@ final readonly class Runner
             if ($plan->migrations !== []) {
                 $this->history->create();
                 $batch = $this->history->nextBatch();
+                $flags = Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}");
 
                 foreach ($plan->migrations as $migration) {
-                    $this->apply($migration, $batch);
+                    new Execution($this->database, $this->history, $this->retries, $migration, $batch, $flags)->run($this->say);
                 }
             }
 
@@ -175,160 +169,5 @@ final readonly class Runner
 
             return [$migration->file->path, $recorded->checksum, $recorded->downSql, $migration->inTransaction];
         });
-    }
-
-    private function apply(PlannedMigration $migration, int $batch): void
-    {
-        $began = hrtime(true);
-        $time = static fn (): int => (int) ((hrtime(true) - $began) / 1e6);
-        $recorded = RecordedMigration::fromPlan($migration, $migration->reversal());
-        $flags = Arr::map($this->late, static fn (Version $version): string => "--allow-out-of-order={$version}");
-        $start = fn (string ...$more): int => $this->history->start($migration->file, Direction::Up, $batch, $recorded, [...$flags, ...Arr::values($more)]);
-
-        ($this->say)(Printable::name($migration->file) . "\n");
-
-        try {
-            $this->database->set();
-            // Asked again, since an earlier migration of this run can have made such a table.
-            $isWhole = $migration->inTransaction && !$migration->mentions(TransactionlessTables::names($this->database));
-        } catch (PDOException $error) {
-            throw self::failure($migration, null, null, 'Nothing of it ran.', $error);
-        }
-
-        $isWhole ? $this->whole($migration, $start, $time) : $this->inParts($migration, $start, $time);
-        ($this->say)('  Applied in ' . Str::format('%.1f', $time() / 1e3) . " s.\n");
-    }
-
-    /**
-     * Applies a migration in one transaction, with its row of the history.
-     *
-     * @param Closure(string...): int $start adds the row, with some flags more, and gives its number
-     * @param Closure(): int          $time  how long it has taken, in milliseconds
-     */
-    private function whole(PlannedMigration $migration, Closure $start, Closure $time): void
-    {
-        $at = null;
-
-        try {
-            $this->retries->transaction(function () use ($migration, $start, $time, &$at): void {
-                $at = null;
-                $id = $start();
-                $statements = $migration->statements();
-
-                foreach ($statements as $at => $statement) {
-                    $this->database->execute($statement);
-                }
-
-                $at = null;
-                $this->history->finish($id, Arr::count($statements), $time());
-            });
-        } catch (Throwable $error) {
-            try {
-                // A trigger can write to a table with no transactions that this user has no right to, and is not shown.
-                $state = $this->retries->hasLeftRows() ? State::Stopped : State::Failed;
-                $this->retries->transaction(fn () => $state === State::Stopped
-                    ? $this->history->finish($start(Attempt::UNDONE), self::ran($migration, $at), $time(), $error, true)
-                    : $this->history->finish($start(), 0, $time(), $error));
-            } catch (Throwable) {
-                $state = null;
-            }
-
-            throw self::failure($migration, $at, $state, match ($state) {
-                State::Failed => 'It failed, and nothing of the migration is left.',
-                State::Stopped => 'It failed, and rows that the migration wrote to a table with no transactions stay.' . self::BLOCKED,
-                null => 'It failed or was cut short, and that could not be written to the history. Either all of the migration is there, or nothing.',
-            }, $error);
-        }
-    }
-
-    /**
-     * How many statements of a migration ran before it failed.
-     *
-     * @param null|int $at the one that failed, counted from 0, or null when it was none of them
-     */
-    private static function ran(PlannedMigration $migration, ?int $at): int
-    {
-        return $at ?? Arr::count($migration->statements());
-    }
-
-    /**
-     * Applies a migration one statement at a time, with its row of the history there first.
-     *
-     * @param Closure(): int $start adds the row, and gives its number
-     * @param Closure(): int $time  how long it has taken, in milliseconds
-     */
-    private function inParts(PlannedMigration $migration, Closure $start, Closure $time): void
-    {
-        $statements = $migration->statements();
-        $total = Arr::count($statements);
-        $id = $this->write($migration, null, null, 'Nothing of it ran, since the history could not be written.', $start);
-
-        foreach ($statements as $at => $statement) {
-            try {
-                $this->retries->statement($statement);
-
-                // A procedure can do that. What comes after it would never be committed, the history included.
-                if ($this->database->pdo->inTransaction()) {
-                    throw new RuntimeException('It left a transaction open. It needs a COMMIT at its end.');
-                }
-            } catch (Throwable $error) {
-                try {
-                    $state = $at === 0 && $this->retries->leftNothing($statement) ? State::Failed : State::Stopped;
-                    // Of a transaction that it left open, which the next one would commit.
-                    $this->database->run('ROLLBACK');
-                    $this->retries->transaction(fn () => $this->history->finish($id, $at, $time(), $error, $state === State::Stopped));
-                } catch (Throwable) {
-                    $state = State::Running;
-                }
-
-                throw self::failure($migration, $at, $state, match ($state) {
-                    State::Failed => 'It failed, and nothing of the migration is left.',
-                    State::Stopped => "It failed, and a part of the migration is there, or can be. Before this statement, {$at} of {$total} ran." . self::BLOCKED,
-                    State::Running => 'It failed or was cut short, and that could not be written to the history.' . self::BLOCKED,
-                }, $error);
-            }
-
-            $this->write($migration, $at, State::Running, 'It ran, and that could not be written to the history.' . self::BLOCKED, fn () => $this->history->advance($id, $at + 1));
-        }
-
-        $this->write($migration, null, State::Running, 'All of it ran, and that could not be written to the history.' . self::BLOCKED, fn () => $this->history->finish($id, $total, $time()));
-    }
-
-    /**
-     * Writes to the history, by itself. When that fails, the run ends: what it would do next, nothing would tell.
-     *
-     * @template T
-     *
-     * @param Closure(): T $write
-     *
-     * @return T
-     */
-    private function write(PlannedMigration $migration, ?int $at, ?State $state, string $what, Closure $write): mixed
-    {
-        try {
-            return $this->retries->transaction($write);
-        } catch (Throwable $error) {
-            throw self::failure($migration, $at, $state, $what, $error);
-        }
-    }
-
-    /**
-     * What to throw for a migration that failed.
-     *
-     * @param null|int $at the statement that it was at, counted from 0, or null when it was at none
-     */
-    private static function failure(PlannedMigration $migration, ?int $at, ?State $state, string $what, Throwable $error): FailedMigrationException
-    {
-        $where = $migration->file->path;
-        $sql = '';
-
-        if ($at !== null) {
-            $steps = Arr::flatMap($migration->steps, static fn (PlannedStep $step, int $index): array => Arr::map($step->statements, static fn (): int => $index + 1));
-            $where .= ", step {$steps[$at]}";
-            // With no value in it, since the log of a deploy is no place for one.
-            $sql = "\n\n  " . Str::replace(Printable::text(Str::trunc(Str::trim($migration->statements()[$at]->sql), 1000)), "\n", "\n  ");
-        }
-
-        return new FailedMigrationException("{$where}: {$what}{$sql}\n\n" . Printable::text($error->getMessage()), $state, $error);
     }
 }

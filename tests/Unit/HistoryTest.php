@@ -393,8 +393,15 @@ final class HistoryTest extends TestCase
         yield 'it failed there' => [[self::row($same + ['state' => 'failed'])], false];
 
         yield 'it was undone there' => [[self::row($same + ['direction' => 'down'])], false];
+    }
 
-        yield 'it had no statement' => [[self::row($same + ['statements_total' => 0])], false];
+    /** Any other such migration gives the same. */
+    public function testOneWithNoStatementIsNoDoubt(): void
+    {
+        $file = new MigrationFile($this->folder->migration('return [];', 'blog/20261226120000_add_plans.php')->path, 'blog');
+        $none = ['sql' => RecordedSql::encode([]), 'checksum' => RecordedSql::checksum([])];
+
+        $this->assertNull(self::beside(['old_history' => [self::row($none)]])->doubt([$file]));
     }
 
     /** @param list<array<string, null|int|string>>|PDOException $rows */
@@ -458,11 +465,14 @@ final class HistoryTest extends TestCase
         ]]], self::ran($pdo));
     }
 
-    public function testItAddsAnAttemptToUndoAnEarlierOne(): void
+    /** @param int $total how many statements undo it. One applied it */
+    #[TestWith([null, 0])]
+    #[TestWith(['{"format":1,"transaction":true,"erases":false,"steps":[[{"sql":"SELECT 2","parameters":[]},{"sql":"SELECT 3","parameters":[]}]]}', 2])]
+    public function testItAddsAnAttemptToUndoAnEarlierOne(?string $downSql, int $total): void
     {
         putenv('LOGNAME');
         putenv('USERNAME');
-        [$history, $pdo] = self::history(Engine::PostgreSQL, [self::PGSQL_START => 8, self::PGSQL_READ => [self::row(['name' => 'gone'])]]);
+        [$history, $pdo] = self::history(Engine::PostgreSQL, [self::PGSQL_START => 8, self::PGSQL_READ => [self::row(['name' => 'gone', 'down_sql' => $downSql])]]);
         $attempt = $history->attempts()[0];
 
         $this->assertSame(8, $history->start($attempt, Direction::Down, 4, $attempt->recorded));
@@ -470,7 +480,7 @@ final class HistoryTest extends TestCase
         $values = self::ran($pdo)[3][1];
 
         $this->assertSame(['blog', '20261226120000', 'gone', 'down'], array_slice($values, 0, 4));
-        $this->assertSame([null, '["NoDrop off","RightDatabase off"]'], [$values[11], $values[19]]);
+        $this->assertSame([$downSql, $total, '["NoDrop off","RightDatabase off"]'], [$values[11], $values[14], $values[19]]);
         $this->assertNull($values[16], 'Nobody said who it is.');
     }
 

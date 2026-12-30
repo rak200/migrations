@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rak200\Migrations;
 
 use PDO;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
 use Rak200\Utils\Iter;
 use Rak200\Utils\Regex;
@@ -66,7 +67,7 @@ final readonly class TransactionlessTables
         // Again for each one found, since a trigger can call a procedure that writes to a view.
         do {
             // A body that is not shown can hold anything.
-            [$found, $ways] = Arr::partition($ways, static fn (array $way): bool => $way['body'] === null || self::areIn($names, $way['body']));
+            [$found, $ways] = Arr::partition($ways, static fn (array $way): bool => $way['body'] === null || self::isIn($names, $way['body']));
             $names = [...$names, ...Arr::map(Arr::values($found), static fn (array $way): string => $way['name'])];
         } while ($found !== []);
 
@@ -74,12 +75,19 @@ final readonly class TransactionlessTables
     }
 
     /**
-     * Whether some SQL has one of the names, as a word of it. It can be the name of something else, such as
-     * a column, and that does no harm.
+     * Whether one of some statements has one of the names, as a word of it. It can be the name of something
+     * else, such as a column, and that does no harm.
      *
-     * @param list<string> $names
+     * @param list<string>            $names
+     * @param list<PreparedStatement> $statements
      */
-    public static function areIn(array $names, string $sql): bool
+    public static function areIn(array $names, array $statements): bool
+    {
+        return Iter::any($statements, static fn (PreparedStatement $statement): bool => self::isIn($names, $statement->sql));
+    }
+
+    /** @param list<string> $names */
+    private static function isIn(array $names, string $sql): bool
     {
         // Some servers do not tell `Logs` from `logs`.
         return Iter::any($names, static fn (string $name): bool => Regex::matches('~(?<!\w)' . Regex::quote($name, '~') . '(?!\w)~i', $sql));

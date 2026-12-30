@@ -27,10 +27,12 @@ use function array_map;
 use function array_slice;
 use function array_values;
 use function chdir;
+use function count;
 use function file_get_contents;
 use function getcwd;
 use function getmypid;
 use function glob;
+use function implode;
 use function rtrim;
 use function str_replace;
 use function str_starts_with;
@@ -55,6 +57,9 @@ final class ConsoleTest extends TestCase
 
         bin/migrations migrate [--connection=<name>] [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>] [-v] [--config=<file>]
             Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.
+
+        bin/migrations down [--connection=<name>] [--to=<version|none>] [--batch] [--dry-run] [--lock-timeout=<limit>] [-v] [--config=<file>]
+            Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.
 
         bin/migrations status [--connection=<name>] [--check] [-v] [--config=<file>]
             Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.
@@ -84,7 +89,7 @@ final class ConsoleTest extends TestCase
     /** The body of a migration with three statements. The second has what a terminal would obey. */
     private const string THREE = 'yield new RawSql(["SELECT 1", "SELECT \'\x1B[2K\'", "SELECT 3"]);';
 
-    /** What a test starts beside `migrate`. It writes how it was started, and whether it was told that a run began. */
+    /** What a test starts beside a run. It writes how it was started, and whether it was told that a run began. */
     private const string BESIDE = '[, $folder] = $argv; file_put_contents("{$folder}/typing", implode("\n", [getcwd(), ...array_slice($argv, 2)])); rename("{$folder}/typing", "{$folder}/typed"); if (fgets(STDIN) !== false) { touch("{$folder}/told"); }';
 
     private TemporaryFolder $folder;
@@ -97,7 +102,7 @@ final class ConsoleTest extends TestCase
     /** @var null|Closure(): string what a person types, or null with no terminal */
     private ?Closure $read = null;
 
-    /** @var list<string> what the console starts beside `migrate` */
+    /** @var list<string> what the console starts beside a run */
     private array $command = [];
 
     protected function setUp(): void
@@ -388,42 +393,44 @@ final class ConsoleTest extends TestCase
         $this->assertStringEndsWith("Type yes: \nWhat is pending is not what was shown any more, so nothing ran. Another run ended meanwhile, or a file changed.\n\nThis shows what there is now, and asks again:\n\n  bin/migrations migrate --lock-timeout=9s\n", $err);
     }
 
-    public function testMigrateStartsWatchBesideItBeforeItConnects(): void
+    #[TestWith(['migrate', 'Applied'])]
+    #[TestWith(['down', 'Undone'])]
+    public function testARunStartsWatchBesideItBeforeItConnects(string $verb, string $done): void
     {
-        $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
+        $file = $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php', down: "yield new RawSql('SELECT 2');");
         $this->folder->mkdir('elsewhere');
         // The process writes that it started. Without that in time, there is no connection.
         $this->connections(
-            ['the test' => '(static function () { for ($i = 0; $i < 500 && !is_file(__DIR__ . "/typed"); ++$i) { usleep(10_000); } return is_file(__DIR__ . "/typed") ? ' . self::database([], more: self::RUN) . ' : throw new LogicException("It connected first."); })()'],
+            ['the test' => '(static function () { for ($i = 0; $i < 500 && !is_file(__DIR__ . "/typed"); ++$i) { usleep(10_000); } return is_file(__DIR__ . "/typed") ? ' . self::database($verb === 'down' ? [self::row($file)] : [], more: self::RUN) . ' : throw new LogicException("It connected first."); })()'],
             // As a file that starts an application can do. The process begins where this one was typed.
-            '->codeVersion(chdir("elsewhere") ? "abc" : null)'
+            '->development("production")->codeVersion(chdir("elsewhere") ? "abc" : null)'
         );
         $this->command = [PHP_BINARY, '-r', self::BESIDE, $this->folder->path];
 
-        [$code, $out, $err] = $this->type('migrate', '--connection=the test', '--lock-timeout=9s', '-v');
+        [$code, $out, $err] = $this->type($verb, '--connection=the test', '--lock-timeout=9s', '-v');
 
         $this->assertSame([ExitCode::Done, ''], [$code, $err]);
-        $this->assertStringEndsWith("\n\nApplied: 1.\n", $out);
+        $this->assertStringEndsWith("\n\n{$done}: 1.\n", $out);
         $this->assertSame("{$this->folder->path}\nwatch\n--beside=php://stdin\n--connection=the test\n--config=migrations.php", file_get_contents("{$this->folder->path}/typed"));
         $this->assertFileExists("{$this->folder->path}/told");
     }
 
-    /** @param list<string> $typed */
+    /**
+     * @param bool         $isThere whether there is a migration to apply, or to undo
+     * @param list<string> $typed   the verb, and its options
+     */
     #[DataProvider('untold')]
-    public function testWithNoRunToFollowWatchDoesNotConnect(string $calls, bool $isPending, array $typed, ExitCode $code): void
+    public function testWithNoRunToFollowWatchDoesNotConnect(string $calls, bool $isThere, array $typed, ExitCode $code): void
     {
         $this->folder->mkdir('migrations');
+        $file = $isThere ? $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php', down: 'return [];') : null;
 
-        if ($isPending) {
-            $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
-        }
-
-        $this->connections(['default' => self::database([], more: self::RUN)], $calls);
+        $this->connections(['default' => self::database($file !== null && $typed[0] === 'down' ? [self::row($file)] : [], more: self::RUN)], $calls);
         $this->read = static fn (): string => 'no';
         // It would take 30 s to end by itself.
         $this->command = [PHP_BINARY, '-r', self::BESIDE . ' sleep(30);', $this->folder->path];
 
-        $this->assertSame($code, $this->type('migrate', ...$typed)[0]);
+        $this->assertSame($code, $this->type(...$typed)[0]);
 
         $this->assertSame([], Processes::startedBy((int) getmypid()));
         $this->assertFileDoesNotExist("{$this->folder->path}/told");
@@ -432,13 +439,19 @@ final class ConsoleTest extends TestCase
     /** @return iterable<string, array{string, bool, list<string>, ExitCode}> */
     public static function untold(): iterable
     {
-        yield 'with nothing pending' => ['', false, [], ExitCode::Done];
+        $noLock = "->development('production')->turnOff(Rule::OneRun)";
 
-        yield 'when nobody says yes' => ['', true, [], ExitCode::Failed];
+        yield 'with nothing pending' => ['', false, ['migrate'], ExitCode::Done];
 
-        yield 'with no lock to find it by' => ["->development('production')->turnOff(Rule::OneRun)", true, [], ExitCode::Done];
+        yield 'with nothing to undo' => ['', false, ['down', '--to=none'], ExitCode::Done];
 
-        yield 'with a connection that is not there' => ['', true, ['--connection=other'], ExitCode::Usage];
+        yield 'when nobody says yes' => ['', true, ['migrate'], ExitCode::Failed];
+
+        yield 'when nobody says yes to undo it' => ["->development('production')", true, ['down'], ExitCode::Failed];
+
+        yield 'with no lock to find it by' => [$noLock, true, ['migrate'], ExitCode::Done];
+
+        yield 'with a connection that is not there' => ['', true, ['migrate', '--connection=other'], ExitCode::Usage];
     }
 
     public function testWhereNothingRunsNoWatchStarts(): void
@@ -448,7 +461,7 @@ final class ConsoleTest extends TestCase
         // PHP throws when it has to start a program with no name.
         $this->command = [''];
 
-        $this->assertSame([ExitCode::Done, ExitCode::Failed], [$this->type('migrate', '--dry-run')[0], $this->type('migrate')[0]]);
+        $this->assertSame([ExitCode::Done, ExitCode::Done, ExitCode::Failed], [$this->type('migrate', '--dry-run')[0], $this->type('down', '--dry-run')[0], $this->type('migrate')[0]]);
     }
 
     public function testBesideItsRunWatchSaysWhatAStatementDoes(): void
@@ -506,15 +519,16 @@ final class ConsoleTest extends TestCase
             SQL, ''], $this->type('migrate', '--dry-run'));
     }
 
-    #[TestWith(['lock_wait_timeout = 2, innodb_lock_wait_timeout = 2,'])]
-    #[TestWith(['lock_wait_timeout = 7, innodb_lock_wait_timeout = 7,', '--lock-timeout=7s'])]
-    #[TestWith(['lock_wait_timeout = 31536000, innodb_lock_wait_timeout = 100000000,', '--lock-timeout=none'])]
-    public function testMigrateWaitsForALockAsLongAsItIsTold(string $limits, string ...$typed): void
+    #[TestWith(['lock_wait_timeout = 2, innodb_lock_wait_timeout = 2,', 'migrate'])]
+    #[TestWith(['lock_wait_timeout = 7, innodb_lock_wait_timeout = 7,', 'migrate', '--lock-timeout=7s'])]
+    #[TestWith(['lock_wait_timeout = 31536000, innodb_lock_wait_timeout = 100000000,', 'migrate', '--lock-timeout=none'])]
+    #[TestWith(['lock_wait_timeout = 7, innodb_lock_wait_timeout = 7,', 'down', '--to=none', '--lock-timeout=7s'])]
+    public function testARunWaitsForALockAsLongAsItIsTold(string $limits, string ...$typed): void
     {
         $this->folder->mkdir('migrations');
-        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([]))]);
+        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([], more: self::RUN))]);
 
-        $this->assertSame(ExitCode::Done, $this->type('migrate', ...$typed)[0]);
+        $this->assertSame(ExitCode::Done, $this->type(...$typed)[0]);
 
         $server = $GLOBALS['server'] ?? null;
         unset($GLOBALS['server']);
@@ -633,6 +647,287 @@ final class ConsoleTest extends TestCase
 
         $this->assertSame([ExitCode::Failed, [1000000, 2000000, 4000000]], [$code, $this->pauses]);
         $this->assertStringEndsWith("\n\nThis shows what ran of it, and how to settle it:\n\n  bin/migrations resolve\n", $err);
+    }
+
+    /**
+     * @param list<string> $typed
+     * @param list<string> $names of what it undoes, in that order
+     */
+    #[TestWith([[], ['c']])]
+    #[TestWith([['--batch'], ['c', 'b']])]
+    #[TestWith([['--to=20260101000000'], ['c', 'b']])]
+    #[TestWith([['--to=20260103000000'], []])]
+    #[TestWith([['--to=none'], ['c', 'b', 'a']])]
+    public function testInDevelopmentDownUndoesWhatItIsToldAtOnce(array $typed, array $names): void
+    {
+        $rows = [];
+
+        foreach (['a' => 1, 'b' => 2, 'c' => 2] as $name => $batch) {
+            $file = $this->folder->migration("yield new RawSql('SELECT 1');", '2026010' . (count($rows) + 1) . "000000_{$name}.php", down: "yield new RawSql('DROP TABLE {$name}');");
+            $rows[] = self::row($file, ['batch' => $batch]);
+        }
+
+        $this->folder->mkdir('migrations');
+        $this->connections(
+            ['default' => 'throw new LogicException()', 'test' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database($rows, more: self::RUN))],
+            '->development("production")'
+        );
+
+        [$code, $out, $err] = $this->type('down', '--connection=test', ...$typed);
+
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertMatchesRegularExpression(
+            '~^db-1/app, production\n\n'
+            . ($names === [] ? 'There is nothing to undo' : implode('', array_map(static fn (string $name): string => "2026010\\d000000_{$name}\\n  Undone in \\d\\.\\d s\\.\\n", $names)) . '\nUndone: ' . count($names))
+            . '\.\n$~D',
+            $out
+        );
+        $this->assertSame(array_map(static fn (string $name): array => [$name, 'down'], $names), array_map(static fn (array $row): array => array_slice($row, 2), self::added()));
+    }
+
+    /** @param list<string> $typed */
+    #[DataProvider('undone')]
+    public function testAPersonAtATerminalSeesWhatUndoesThem(string $calls, array $typed, string $shown): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $rows = [
+            self::row($this->folder->migration($body, 'blog/20260101000000_a.php', down: "yield Table::alter('a')->dropIndex('b');"), ['module' => 'blog']),
+            self::row($this->folder->migration($body, 'then/20260102000000_b.php', down: 'return [];')),
+            self::row($this->folder->migration($body, 'then/20260103000000_c.php', down: "yield new RawSql(['SELECT 2', \"SELECT '\x1B[2K'\"]);")),
+        ];
+        $this->folder->mkdir('migrations');
+        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database($rows, more: self::RUN))], $calls);
+        $question = "{$shown}\n\nUndo them in db-1/app, production? Type yes: \n";
+
+        $this->read = static fn (): string => "no\n";
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", "{$question}Nobody said yes, so nothing was undone.\n"], $this->type('down', ...$typed));
+        $this->assertSame([], self::added());
+
+        $this->read = static fn (): string => "yes\n";
+        [$code, $out, $err] = $this->type('down', ...$typed);
+        $count = count(self::added());
+        $this->assertSame([ExitCode::Done, $question], [$code, $err]);
+        $this->assertStringStartsWith("db-1/app, production\n\n20260103000000_c\n  Undone in ", $out);
+        $this->assertStringEndsWith("\n\nUndone: {$count}.\n", $out);
+        $this->assertStringEndsWith("To undo: {$count}.", $shown);
+    }
+
+    /** @return iterable<string, array{string, list<string>, string}> */
+    public static function undone(): iterable
+    {
+        $last = "-- 20260103000000_c: this undoes it, outside a transaction, and can erase data.\nSELECT 2;\nSELECT '\\u{1B}[2K';\n\n";
+        $rest = "-- 20260102000000_b: there is nothing to undo.\n\n-- blog/20260101000000_a: this undoes it, outside a transaction.\nALTER TABLE `a` DROP INDEX `b`;\n\n";
+
+        yield 'in development' => ['->development("production")', [], "{$last}To undo: 1."];
+
+        yield 'in production, where the rule against erasing is off' => ['->turnOff(Rule::NoDrop)', ['--to=none'], "{$last}{$rest}To undo: 3."];
+    }
+
+    public function testInProductionWithNoTerminalNothingIsUndone(): void
+    {
+        $this->folder->mkdir('migrations');
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_a.php', down: 'return [];'));
+        $this->connections(['default' => str_replace('new FakePdo(', '$GLOBALS["server"] = new FakePdo(', self::database([$ran], more: self::RUN))]);
+
+        $this->assertSame([
+            ExitCode::Failed,
+            "db-1/app, production\n\n",
+            "The policy file does not say that production is for development, so a person has to say this at a terminal, and there is none here. Nothing was undone.\n",
+        ], $this->type('down', '--to=none'));
+        $this->assertSame([], self::added());
+    }
+
+    /** Typed twice, any other would undo more the second time. */
+    #[TestWith([])]
+    #[TestWith(['--batch'])]
+    public function testInProductionDownNeedsTheVersionThatStays(string ...$typed): void
+    {
+        $this->connections(['default' => self::database([])]);
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+
+        $this->assertSame([ExitCode::Usage, '', <<<'TEXT'
+            The policy file does not say that production is for development, so down needs --to= there, with the version of the last migration that stays, or none.
+
+              bin/migrations down [--connection=<name>] [--to=<version|none>] [--batch] [--dry-run] [--lock-timeout=<limit>] [-v] [--config=<file>]
+
+            TEXT], $this->type('down', ...$typed));
+    }
+
+    public function testInProductionWhatCanEraseDataIsNotUndone(): void
+    {
+        $this->folder->mkdir('migrations');
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_a.php', down: "yield new RawSql('DROP TABLE a');"));
+        $this->connections(['default' => self::database([$ran], more: self::RUN)]);
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n", <<<'TEXT'
+            Nothing was undone:
+
+            What undoes 20260101000000_a can erase data. The policy file does not say that production is for development, so that takes Rule::NoDrop off there.
+
+            When it is corrected, type this again:
+
+              bin/migrations down --to=none
+
+            TEXT], $this->type('down', '--to=none'));
+    }
+
+    /** @param list<string> $typed */
+    #[TestWith([['--to=20260101000000'], "db-1/app, production\n\nThere is nothing to undo.\n"])]
+    #[TestWith([['--to=20260101000000', '--dry-run'], "-- db-1/app, production\n\n-- There is nothing to undo.\n"])]
+    public function testWithNothingToUndoNobodyIsAsked(array $typed, string $out): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'));
+        $this->connections(['default' => self::database([$ran], more: self::RUN)]);
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+
+        $this->assertSame([ExitCode::Done, $out, ''], $this->type('down', ...$typed));
+    }
+
+    public function testDownCanSayWhatItWouldRun(): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $rows = [
+            self::row($this->folder->migration($body, 'migrations/20260101000000_a.php', down: "yield Table::alter('a')->dropIndex('b');")),
+            self::row($this->folder->migration($body, 'migrations/20260102000000_b.php', down: "yield Update::create()->table('a')->set('b', 'it\\'s'); yield Update::create()->table('a')->set('b', 1);")),
+        ];
+        $this->folder->migration($body, 'migrations/20260102000000_b.php', down: "yield new RawSql('SELECT 2');");
+        $this->connections(['default' => self::database($rows, more: "'SELECT t.table_name' => [], 'SELECT GET_LOCK' => new PDOException('It took the lock.'), ")], '->turnOff(Rule::NoDrop)');
+        $this->read = static fn (): never => throw new LogicException('It asked.');
+        $last = <<<'SQL'
+            -- 20260102000000_b: this undoes it, in a transaction, and can erase data.
+            UPDATE `a` SET `b` = 'it''s';
+            UPDATE `a` SET `b` = 1;
+
+
+            SQL;
+        // What is no SQL does not go with it, as it can be saved to a file.
+        $warning = "warning: 20260102000000_b has something else in its file to undo it now, and what was recorded when it was applied is what runs. resolve takes --applied=20260102000000, and records what the file gives.\n\n";
+
+        // Nothing runs, so production needs no version here.
+        $this->assertSame([ExitCode::Done, "-- db-1/app, production\n\n{$last}-- To undo: 1. Nothing ran.\n", $warning], $this->type('down', '--dry-run'));
+        $this->assertSame([ExitCode::Done, <<<SQL
+            -- db-1/app, production
+
+            {$last}-- 20260101000000_a: this undoes it, outside a transaction.
+            ALTER TABLE `a` DROP INDEX `b`;
+
+            -- To undo: 2. Nothing ran.
+
+            SQL, $warning], $this->type('down', '--dry-run', '--to=none'));
+    }
+
+    public function testAPersonSeesTheWarningsOfWhatUndoesThemWithTheQuestion(): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $ran = self::row($this->folder->migration($body, 'migrations/20260101000000_a.php', down: 'return [];'));
+        $this->folder->migration($body, 'migrations/20260101000000_a.php', down: "yield new RawSql('SELECT 2');");
+        $this->connections(['default' => self::database([$ran], more: self::RUN)], '->development("production")');
+        $warning = 'warning: 20260101000000_a has something else in its file to undo it now';
+
+        // With nobody to ask, they go where the rest does.
+        [, $out, $err] = $this->type('down');
+        $this->assertStringStartsWith("db-1/app, production\n\n{$warning}", $out);
+        $this->assertSame('', $err);
+
+        $this->read = static fn (): string => 'yes';
+        [$code, $out, $err] = $this->type('down');
+        $this->assertSame(ExitCode::Done, $code);
+        $this->assertStringStartsWith("db-1/app, production\n\n20260101000000_a\n", $out);
+        $this->assertStringStartsWith($warning, $err);
+    }
+
+    public function testWhatWasAppliedAfterTheQuestionIsShownAgain(): void
+    {
+        $body = "yield new RawSql('SELECT 1');";
+        $this->folder->mkdir('migrations');
+        $rows = [
+            self::row($this->folder->migration($body, 'then/20260101000000_a.php', down: 'return [];')),
+            self::row($this->folder->migration($body, 'then/20260102000000_b.php', down: 'return [];')),
+        ];
+        $later = "'SELECT h.' => FakePdo::series(" . var_export([$rows[0]], true) . ', ' . var_export($rows, true) . '), ';
+        $this->connections(['default' => self::database([$rows[0]], more: self::RUN . $later)]);
+        $this->read = static fn (): string => 'yes';
+
+        [$code, $out, $err] = $this->type('down', '--to=none', '--lock-timeout=9s');
+
+        $this->assertSame([ExitCode::Failed, "db-1/app, production\n\n"], [$code, $out]);
+        $this->assertStringEndsWith("Type yes: \nWhat would be undone is not what was shown any more, so nothing was undone. Another run ended meanwhile.\n\nThis shows what there is now, and asks again:\n\n  bin/migrations down --to=none --lock-timeout=9s\n", $err);
+    }
+
+    #[TestWith(['', '--to and --batch each say what to undo, so it takes one of them.', '--to=none', '--batch'])]
+    #[TestWith(['', "A version is a UTC time in 14 digits, such as 20261216143000; 'all' is not.", '--to=all'])]
+    #[TestWith(['', "How long a statement waits for a lock is written in seconds, such as 10s, or as none for no limit. '1m' is neither.", '--lock-timeout=1m'])]
+    #[TestWith(['', 'No migration 20260102000000 is applied, so nothing tells which ones ran after it. status shows the ones that are.', '--to=20260102000000', '--dry-run'])]
+    #[TestWith(["db-1/app, production\n\n", 'No migration 20260102000000 is applied, so nothing tells which ones ran after it. status shows the ones that are.', '--to=20260102000000'])]
+    public function testDownSaysWhatItCannotTake(string $out, string $message, string ...$typed): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php'));
+
+        // The first is refused before a person is asked, and the second where nobody is.
+        foreach (['', '->development("production")'] as $calls) {
+            $this->connections(['default' => self::database([$ran], more: self::RUN)], $calls);
+
+            $this->assertSame([ExitCode::Usage, $out, <<<TEXT
+                {$message}
+
+                  bin/migrations down [--connection=<name>] [--to=<version|none>] [--batch] [--dry-run] [--lock-timeout=<limit>] [-v] [--config=<file>]
+
+                TEXT], $this->type('down', ...$typed));
+        }
+    }
+
+    #[TestWith(["db-1/app, production\n\n", '--to=none'])]
+    #[TestWith(['', '--dry-run'])]
+    public function testDownEndsAtOnceWhenARunIsGoingOn(string $said, string $typed): void
+    {
+        $this->folder->mkdir('migrations');
+        $this->connections(['test' => self::database([], self::IDLE, more: "'SELECT GET_LOCK' => 0, ")]);
+
+        $this->assertSame([ExitCode::Busy, $said, <<<'TEXT'
+            Another run is going on in db-1/app, so nothing was undone. It is of deployer, in session 61.
+
+            This says when the run ends:
+
+              bin/migrations watch --connection=test
+
+            TEXT], $this->type('down', '--connection=test', $typed));
+    }
+
+    /**
+     * @param string $down the statements that undo the migration
+     * @param string $more what one of them ends in, and what else is not as it should be
+     * @param string $said what it says of that, before the statement when it is at one
+     * @param string $next what it says to type
+     */
+    #[DataProvider('unfinished')]
+    public function testDownSaysWhatIsLeftOfOneThatFailed(string $down, string $more, string $said, string $next, ExitCode $code): void
+    {
+        $this->folder->mkdir('migrations');
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT 1');", 'then/20260101000000_a.php', down: "yield new RawSql([{$down}]);"), ['module' => 'my blog']);
+        $this->connections(['test' => self::database([$ran], more: self::RUN . $more)], '->development("production")');
+
+        [$ended, , $err] = $this->type('down', '--connection=test', '--batch', '--config=migrations.php');
+
+        $this->assertSame([$code, "my blog/20260101000000_a{$said}\n\nIt failed.\n\n{$next}\n"], [$ended, $err]);
+    }
+
+    /** @return iterable<string, array{string, string, string, string, ExitCode}> */
+    public static function unfinished(): iterable
+    {
+        $one = "'ALTER TABLE b FORCE'";
+        $missing = "FakePdo::error('42S02', 1146)";
+        $nothing = ", step 1 of what undoes it: It failed, and nothing was undone.\n\n  ALTER TABLE b FORCE";
+        $again = "type this again:\n\n  bin/migrations down --connection=test --batch --config=migrations.php";
+        $resolve = "This shows what ran of it, and how to settle it:\n\n  bin/migrations resolve --connection=test --config=migrations.php";
+
+        yield 'nothing' => [$one, "'ALTER TABLE b' => {$missing}, ", $nothing, "When it is corrected, {$again}\n\nWhat ran was recorded when the migration was applied. After you write or correct its down(), this records that one:\n\n  bin/migrations resolve --connection=test --config=migrations.php '--applied=my blog/20260101000000'", ExitCode::Failed];
+
+        yield 'nothing, since another session had a lock' => [$one, "'ALTER TABLE b' => FakePdo::error('HY000', 1205), ", $nothing, "Another session has a lock that it needs. When that one ends, {$again}", ExitCode::Busy];
+
+        yield 'a part' => ["'SELECT 1', {$one}", "'ALTER TABLE b' => {$missing}, ", ", step 1 of what undoes it: It failed, and a part of the migration is there, or can be. Before this statement, 1 of 2 ran. Until someone settles it with resolve, no migration runs.\n\n  ALTER TABLE b FORCE", $resolve, ExitCode::Failed];
+
+        yield 'nothing, as its row could not be written' => [$one, "'INSERT INTO `app`.`migrations_history`' => {$missing}, ", ': Nothing of it ran, since the history could not be written.', "This says what the history has of it:\n\n  bin/migrations status --connection=test --config=migrations.php", ExitCode::Failed];
     }
 
     public function testStatusSaysWhereEachMigrationStands(): void
@@ -775,9 +1070,9 @@ final class ConsoleTest extends TestCase
 
         yield 'cut short at its end, or not' => [['state' => 'running', 'statements_done' => 3], self::THREE, "nothing says how it ended, or whether a run is at it still.\n\n-- This ran:\nSELECT 1;\nSELECT '\\u{1B}[2K';\nSELECT 3;\n\n", '->turnOffIn("production", Rule::OneRun)'];
 
-        yield 'in a transaction' => [['flags' => '["NoDrop off","in a transaction"]'], self::THREE, "it failed.\n\n-- This was undone, but for rows in a table with no transactions:\nSELECT 1;\nSELECT '\\u{1B}[2K';\n\n-- This did not run:\nSELECT 3;\n\n"];
+        yield 'in a transaction' => [['flags' => '["NoDrop off","in a transaction"]'], self::THREE, "it failed.\n\n-- This was rolled back, but for rows in a table with no transactions:\nSELECT 1;\nSELECT '\\u{1B}[2K';\n\n-- This did not run:\nSELECT 3;\n\n"];
 
-        yield 'at the end of a transaction' => [['statements_done' => 3, 'flags' => '["in a transaction"]'], self::THREE, "it failed.\n\n-- This was undone, but for rows in a table with no transactions:\nSELECT 1;\nSELECT '\\u{1B}[2K';\nSELECT 3;\n\n"];
+        yield 'at the end of a transaction' => [['statements_done' => 3, 'flags' => '["in a transaction"]'], self::THREE, "it failed.\n\n-- This was rolled back, but for rows in a table with no transactions:\nSELECT 1;\nSELECT '\\u{1B}[2K';\nSELECT 3;\n\n"];
 
         yield 'with its file gone' => [$error, null, $failed];
 
@@ -786,6 +1081,31 @@ final class ConsoleTest extends TestCase
         yield 'with a file that has more now' => [$error, self::THREE . " yield new RawSql('SELECT 4');", "{$failed}-- Its file gives this now:\nSELECT 4;\n\n"];
 
         yield 'with a file that gives nothing' => [$error, 'yield 1;', "{$failed}-- Its file gives no SQL now, and lint says why.\n\n"];
+    }
+
+    /** Then what has to be done by hand is the other way around. */
+    public function testResolveShowsWhatCanBeLeftOfOneThatStoppedWhileItWasUndone(): void
+    {
+        $file = $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php', down: self::THREE);
+        $row = self::row($file, ['direction' => 'down', 'state' => 'stopped', 'statements_total' => 3, 'error_code' => '1451']);
+        // What its file gives to apply it is of the other direction, and is told apart all the same.
+        $this->folder->migration("yield new RawSql('SELECT 4');", 'migrations/20260101000000_a.php', down: self::THREE);
+        $this->connections(['default' => self::database([$row])]);
+        $left = "-- 20260101000000_a stopped halfway, while it was undone: it failed with the error 1451.\n\n-- This ran:\nSELECT 1;\n\n-- This failed, and can have left something:\nSELECT '\\u{1B}[2K';\n\n-- This did not run:\nSELECT 3;\n\n-- Its file does not give this any more:\nSELECT 1;\n\n-- Its file gives this now:\nSELECT 4;\n\n";
+
+        $this->assertSame([ExitCode::Failed, "-- db-1/app, production\n\n{$left}", <<<'TEXT'
+            When the database has all of it, such as after you make again by hand what went:
+
+              bin/migrations resolve --applied=20260101000000
+
+            When it has nothing of it, such as after you undo the rest by hand:
+
+              bin/migrations resolve --rolled-back=20260101000000
+
+            TEXT], $this->type('resolve'));
+
+        $this->read = static fn (): string => 'no';
+        $this->assertStringStartsWith("{$left}After this, the next run applies all of it again, from the first statement. ", $this->type('resolve', '--rolled-back=20260101000000')[2]);
     }
 
     public function testResolveShowsEachOneThatStoppedAndNoOther(): void
@@ -1126,6 +1446,7 @@ final class ConsoleTest extends TestCase
     }
 
     #[TestWith(['migrate'])]
+    #[TestWith(['down'])]
     #[TestWith(['status'])]
     #[TestWith(['resolve'])]
     #[TestWith(['watch'])]
@@ -1185,6 +1506,7 @@ final class ConsoleTest extends TestCase
     }
 
     #[TestWith(['migrate', ' [--dry-run] [--lock-timeout=<limit>] [--allow-out-of-order=<versions>]'])]
+    #[TestWith(['down', ' [--to=<version|none>] [--batch] [--dry-run] [--lock-timeout=<limit>]'])]
     #[TestWith(['status', ' [--check]'])]
     #[TestWith(['resolve', ' [--applied=<version>] [--rolled-back=<version>]'])]
     #[TestWith(['resolve', ' [--applied=<version>] [--rolled-back=<version>]', '--applied=20260101000000'])]

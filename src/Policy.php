@@ -275,8 +275,8 @@ final class Policy
 
     /**
      * Says which environments are for development, such as `local` and `ci`. Any other is production, where
-     * `migrate`, `resolve` and `baseline` ask a person first. So one that is forgotten here costs a question,
-     * and no more.
+     * `migrate`, `resolve` and `baseline` ask a person first, and `down` erases no data. So one that is
+     * forgotten here costs a question or a refusal, and no more. One that should not be here can cost data.
      */
     public function development(string $environment, string ...$others): self
     {

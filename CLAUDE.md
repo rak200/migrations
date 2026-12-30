@@ -12,9 +12,9 @@ Guidance for Claude Code when working in this repository.
 ## What this repository is
 
 **rak200/migrations** is a PHP 8.4+ library that applies versioned changes to a database, written
-with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far its command writes, checks
-and applies migrations, says which ones a database has, settles one that stopped halfway, and starts on
-a database that is older than its migrations. Nothing undoes one yet. What each class does is in
+with the builders of rak200/sql-builder, on MariaDB and PostgreSQL. So far its command writes, checks,
+applies and undoes migrations, says which ones a database has, settles one that stopped halfway, and
+starts on a database that is older than its migrations. What each class does is in
 [docs/](docs/README.md).
 
 ## Architecture
@@ -33,12 +33,14 @@ src/               # Migration, Version, and Folders, which finds each Migration
 │                  # Status, which compares the files with it, with a MigrationStatus for each and its Standing;
 │                  # Resolver, which records there what a person says of a migration, as a Resolution, or of a
 │                  # database that is older than its migrations, as a Baseline;
-│                  # Runner, which applies what is pending, each in a transaction unless it is a
-│                  # NonTransactionalMigration or the server cannot undo it (TransactionlessTables);
+│                  # Runner, which applies what is pending, and Reverter, which undoes what was applied, as
+│                  # far back as its Reach, with a PlannedReversal for each; Execution, one attempt at either,
+│                  # in a transaction unless it is of a NonTransactionalMigration or the server cannot undo it
+│                  # (TransactionlessTables);
 │                  # RunLock, which one run at a time has, and the Run that has it; Retries, which runs again
 │                  # what gave up a lock, by the LockTimeout; RunWatch, what a run waits for, also in the
-│                  # WatchProcess that `migrate` has beside it, and RunCancel, which stops it, each from a
-│                  # session of its own;
+│                  # WatchProcess that `migrate` and `down` have beside them, and RunCancel, which stops it,
+│                  # each from a session of its own;
 │                  # Console, which reads what was typed and ends in an ExitCode; Lint, what is wrong or
 │                  # risky in every migration
 └── Exception/     # what the library throws
@@ -46,10 +48,10 @@ tests/
 ├── Unit/          # one class per unit, each naming what it covers
 ├── Integration/   # what a plan holds and what it refuses, what a connection is set for, what a history keeps,
 │                  # what the recorded SQL undoes, and what a server erases or refuses to,
-│                  # what `status` says of a database, what `migrate` leaves when it fails, is killed or loses
-│                  # its connection, when it asks, what it does after `resolve` and `baseline`, how a run is
-│                  # kept alone, waits and is stopped, and the `watch` beside it, on MariaDB and PostgreSQL
-│                  # (group `database`), and the script in a process of its own
+│                  # what `status` says of a database, what `migrate` and `down` leave when they fail, are
+│                  # killed or lose their connection, when they ask, what they do after `resolve` and
+│                  # `baseline`, how a run is kept alone, waits and is stopped, and the `watch` beside it, on
+│                  # MariaDB and PostgreSQL (group `database`), and the script in a process of its own
 └── Fixtures/      # a temporary folder, a connection to no server, the command in a process of its own, the
                    # processes of the system, a migration with every kind of step, and the statements that
                    # DropGuard refuses and lets through

@@ -13,10 +13,12 @@ use Rak200\Migrations\Policy;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\TransactionlessTables;
+use Rak200\SqlBuilder\Prepared\PreparedStatement;
 
 use function array_keys;
 use function array_map;
 use function array_slice;
+use function array_values;
 use function count;
 use function str_starts_with;
 
@@ -66,7 +68,7 @@ final class TransactionlessTablesTest extends TestCase
     #[DataProvider('texts')]
     public function testItLooksForANameAsAWord(array $names, string $sql, bool $isThere): void
     {
-        $this->assertSame($isThere, TransactionlessTables::areIn($names, $sql));
+        $this->assertSame($isThere, TransactionlessTables::areIn($names, self::statements($sql)));
     }
 
     /** @return iterable<string, array{list<string>, string, bool}> */
@@ -93,6 +95,25 @@ final class TransactionlessTablesTest extends TestCase
         yield 'one that a pattern would read in its own way' => [['my.logs~'], 'DELETE FROM `my.logs~`', true];
 
         yield 'another that only fits it as a pattern' => [['my.logs'], 'DELETE FROM `my logs`', false];
+    }
+
+    public function testItLooksInEachStatement(): void
+    {
+        $statements = self::statements('SELECT * FROM plans', 'SELECT * FROM logs');
+
+        foreach (['plans', 'logs'] as $name) {
+            $this->assertTrue(TransactionlessTables::areIn([$name], $statements));
+        }
+
+        $this->assertFalse(TransactionlessTables::areIn(['logs'], []));
+        // Two of them make no word together.
+        $this->assertFalse(TransactionlessTables::areIn(['plansSELECT'], $statements));
+    }
+
+    /** @return list<PreparedStatement> */
+    private static function statements(string ...$sql): array
+    {
+        return array_map(static fn (string $text): PreparedStatement => new PreparedStatement($text, []), array_values($sql));
     }
 
     /** @return array{list<string>, int} the names, and how many questions they took */

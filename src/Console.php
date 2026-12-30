@@ -43,6 +43,7 @@ final readonly class Console
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
         'lint' => [null, [], 'Checks every migration for every server, and warns of what is risky. It exits 1 for an error.'],
         'migrate' => [null, ['--connection' => '<name>', '--dry-run' => null, '--lock-timeout' => '<limit>', '--allow-out-of-order' => '<versions>', '-v' => null], 'Applies the migrations that are pending. A person at a terminal is asked first, unless the policy file says that the environment is for development. With --dry-run, it prints their SQL and runs nothing. A statement waits for a lock as long as the policy file says, or --lock-timeout=, such as 10s or none. It exits 1 when something is wrong, and 4 when another session is in the way.'],
+        'down' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '--batch' => null, '--dry-run' => null, '--lock-timeout' => '<limit>', '-v' => null], 'Undoes the last migration that was applied, with what was recorded then. With --batch, it undoes all that the last run applied, and with --to= all that was applied after a version, or everything with none. A person at a terminal is asked first. In production there has to be one, --to= has to say what stays, and nothing that can erase data is undone, unless the policy file turns that rule off. With --dry-run, it prints the SQL and runs nothing. --lock-timeout= and how it exits are as in migrate.'],
         'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
         'resolve' => [null, ['--connection' => '<name>', '--applied' => '<version>', '--rolled-back' => '<version>', '-v' => null], 'Shows what ran of a migration that stopped halfway, and exits 1 when there is one. With --applied=, it records that the database has a migration, and with --rolled-back= that it does not. None of its SQL runs. In production, only a person at a terminal can say so.'],
         'baseline' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '-v' => null], 'For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.'],
@@ -50,7 +51,7 @@ final readonly class Console
         'cancel' => [null, ['--connection' => '<name>', '-v' => null], 'Stops the run that is going on, and its statement on the server.'],
     ];
 
-    /** The option of the `watch` that `migrate` starts beside it. The help leaves it out, since no person types it. */
+    /** The option of the `watch` that a run starts beside it. The help leaves it out, since no person types it. */
     private const string BESIDE = '--beside';
 
     /**
@@ -62,7 +63,7 @@ final readonly class Console
      *                                          terminal, and so nobody to ask
      * @param list<string>             $command what starts this same command in another process, in the same
      *                                          folder, such as `[PHP_BINARY, 'bin/console']`. With none,
-     *                                          `migrate` has no `watch` beside it
+     *                                          `migrate` and `down` have no `watch` beside them
      * @param null|Closure(int): mixed $pause   lets some microseconds pass, in the place of `usleep()`
      */
     public function __construct(
@@ -115,6 +116,12 @@ final readonly class Console
                 default => ['This shows what ran of it, and how to settle it:', 'resolve'],
             };
             ($this->err)("{$error->getMessage()}\n\n{$what}\n\n  " . self::next($program, $next, $options) . "\n");
+
+            // To type it again runs the same, whatever its file has by now.
+            if ($next === 'down' && !$isLocked) {
+                ($this->err)("\nWhat ran was recorded when the migration was applied. After you write or correct its down(), this records that one:\n\n  "
+                    . self::next($program, 'resolve', [...$options, '--applied=' . Printable::id($error->migration)]) . "\n");
+            }
 
             return $isLocked ? ExitCode::Busy : ExitCode::Failed;
         } catch (ChangedPlanException $error) {
@@ -175,6 +182,7 @@ final readonly class Console
             'sql' => $this->sql($policy, $options['--target'] ?? null),
             'lint' => $this->lint($policy),
             'migrate' => $this->migrate($policy, $options, $folder === false ? null : $folder),
+            'down' => $this->down($policy, $options, $folder === false ? null : $folder),
             'status' => $this->status($policy, self::database($policy, $options['--connection']), Arr::hasKey($options, '--check')),
             'resolve' => $this->resolve($program, $policy, $options, $typed),
             'baseline' => $this->baseline($policy, $options),
@@ -222,25 +230,115 @@ final readonly class Console
      */
     private function migrate(Policy $policy, array $options, ?string $folder): ExitCode
     {
-        $limit = Arr::hasKey($options, '--lock-timeout') ? self::taken(static fn (): LockTimeout => new LockTimeout($options['--lock-timeout'])) : null;
         $late = self::taken(static fn (): array => Arr::map(
             Arr::hasKey($options, '--allow-out-of-order') ? Str::split($options['--allow-out-of-order'], ',') : [],
             static fn (string $version): Version => new Version($version)
         ));
-        $isDry = Arr::hasKey($options, '--dry-run');
+
+        return $this->watched($policy, $options, $folder, function (Database $database, Closure $say) use ($policy, $options, $late): ExitCode {
+            $pause = $this->inSeconds();
+            $runner = static fn (Closure $say): Runner => new Runner($database, $policy, $say, $late, $pause);
+
+            // What it says is no SQL, and the SQL of a dry run can be saved to a file.
+            return Arr::hasKey($options, '--dry-run') ? $this->show($runner($this->err)->plan(), $database) : $this->apply($policy, $database, $runner, $say);
+        });
+    }
+
+    /**
+     * @param array<string, string> $options
+     * @param null|string           $folder  where the command was typed
+     */
+    private function down(Policy $policy, array $options, ?string $folder): ExitCode
+    {
+        $to = $options['--to'] ?? null;
+
+        if ($to !== null && Arr::hasKey($options, '--batch')) {
+            throw new InvalidCommandException('--to and --batch each say what to undo, so it takes one of them.');
+        }
+
+        $reach = match (true) {
+            $to === 'none' => Reach::All,
+            $to !== null => self::taken(static fn (): Version => new Version($to)),
+            default => Arr::hasKey($options, '--batch') ? Reach::Batch : Reach::Last,
+        };
+
+        return $this->watched($policy, $options, $folder, function (Database $database, Closure $say) use ($policy, $options, $reach): ExitCode {
+            $pause = $this->inSeconds();
+            $reverter = static fn (Closure $say): Reverter => new Reverter($database, $policy, $say, $pause);
+
+            if (Arr::hasKey($options, '--dry-run')) {
+                $shown = self::taken(fn (): array => $reverter($this->err)->plan($reach));
+                ($this->out)("-- {$database->name}, {$database->environment}\n\n" . self::reversals($shown)
+                    . ($shown === [] ? "-- There is nothing to undo.\n" : '-- To undo: ' . Arr::count($shown) . ". Nothing ran.\n"));
+
+                return ExitCode::Done;
+            }
+
+            // Typed again, such as after the connection was lost, any other would undo more.
+            if ($policy->isProduction($database->environment) && !Arr::hasKey($options, '--to')) {
+                throw new InvalidCommandException("The policy file does not say that {$database->environment} is for development, so down needs --to= there, with the version of the last migration that stays, or none.");
+            }
+
+            return $this->undo($policy, $database, $reverter, $reach, $say);
+        });
+    }
+
+    /**
+     * Undoes what a person at a terminal says yes to. Where there is none, development goes ahead, and
+     * production does not.
+     *
+     * @param Closure(Closure(string): void): Reverter $reverter makes one that says what it does with that function
+     * @param Closure(string): void                    $say
+     */
+    private function undo(Policy $policy, Database $database, Closure $reverter, Reach|Version $reach, Closure $say): ExitCode
+    {
+        ($this->out)("{$database->name}, {$database->environment}\n\n");
+        $shown = null;
+
+        if ($this->read !== null || $policy->isProduction($database->environment)) {
+            // Its warnings go where the question does. The other output can be a file.
+            $shown = self::taken(fn (): array => $reverter($this->err)->plan($reach));
+            $question = self::reversals($shown) . 'To undo: ' . Arr::count($shown) . ".\n\nUndo them in {$database->name}, {$database->environment}?";
+
+            if ($shown !== [] && !$this->isSaid($question, $database, 'nothing was undone')) {
+                return ExitCode::Failed;
+            }
+        }
+
+        $undone = self::taken(static fn (): array => $reverter($say)->undo($reach, $shown));
+        ($this->out)($undone === [] ? "There is nothing to undo.\n" : "\nUndone: " . Arr::count($undone) . ".\n");
+
+        return ExitCode::Done;
+    }
+
+    /**
+     * Does something to a database, with a `watch` beside it that says what its statements wait for. Where
+     * nothing runs, there is none.
+     *
+     * @param array<string, string>                              $options
+     * @param null|string                                        $folder  where the command was typed
+     * @param Closure(Database, Closure(string): void): ExitCode $work    takes the database too, and what a run
+     *                                                                    says what it does with
+     */
+    private function watched(Policy $policy, array $options, ?string $folder, Closure $work): ExitCode
+    {
+        $limit = Arr::hasKey($options, '--lock-timeout') ? self::taken(static fn (): LockTimeout => new LockTimeout($options['--lock-timeout'])) : null;
 
         // Before this one connects. WatchProcess says why.
-        $watch = $isDry || $this->command === [] ? null : WatchProcess::start([
+        $watch = Arr::hasKey($options, '--dry-run') || $this->command === [] ? null : WatchProcess::start([
             ...$this->command, 'watch', self::BESIDE . '=php://stdin', "--connection={$options['--connection']}", "--config={$options['--config']}",
         ], $folder);
 
         try {
             $database = self::database($policy, $options['--connection'], $limit);
-            $pause = $this->inSeconds();
-            $runner = static fn (Closure $say): Runner => new Runner($database, $policy, $say, $late, $pause);
+            // With no lock, watch would find no run.
+            $told = new RunLock($database, $policy)->isOff ? null : $watch;
 
-            // What it says is no SQL, and the SQL of a dry run can be saved to a file.
-            return $isDry ? $this->show($runner($this->err)->plan(), $database) : $this->apply($policy, $database, $runner, $watch);
+            return $work($database, function (string $text) use ($told): void {
+                // Before it has the lock, it says nothing but a warning when nothing is pending.
+                $told?->begin();
+                ($this->out)($text);
+            });
         } finally {
             $watch?->end();
         }
@@ -261,8 +359,9 @@ final readonly class Console
      * Applies what is pending. In production, a person at a terminal says yes first.
      *
      * @param Closure(Closure(string): void): Runner $runner makes one that says what it does with that function
+     * @param Closure(string): void                  $say
      */
-    private function apply(Policy $policy, Database $database, Closure $runner, ?WatchProcess $watch): ExitCode
+    private function apply(Policy $policy, Database $database, Closure $runner, Closure $say): ExitCode
     {
         ($this->out)("{$database->name}, {$database->environment}\n\n");
         $shown = null;
@@ -278,13 +377,7 @@ final readonly class Console
             }
         }
 
-        // With no lock, watch would find no run.
-        $watch = new RunLock($database, $policy)->isOff ? null : $watch;
-        $plan = $runner(function (string $text) use ($watch): void {
-            // Before it has the lock, it says nothing but a warning when nothing is pending.
-            $watch?->begin();
-            ($this->out)($text);
-        })->migrate($shown);
+        $plan = $runner($say)->migrate($shown);
         ($this->out)($plan->migrations === [] ? "Nothing is pending.\n" : "\nApplied: " . Arr::count($plan->migrations) . ".\n");
 
         return ExitCode::Done;
@@ -402,7 +495,11 @@ final readonly class Console
         }
 
         if ($policy->isProduction($database->environment)) {
-            if (!$this->isSaid($shown, $policy, $database)) {
+            $question = $shown instanceof Baseline
+                ? self::lists($shown) . "Record that {$database->name}, {$database->environment}, " . self::share($shown) . '?'
+                : self::question($shown, $database, new RunLock($database, $policy)->isOff);
+
+            if (!$this->isSaid($question, $database, 'nothing was recorded')) {
                 return ExitCode::Failed;
             }
         } elseif ($shown instanceof Baseline) {
@@ -444,10 +541,14 @@ final readonly class Console
             $id = Printable::id($migration->attempt);
             $next = static fn (string $option): string => self::next($program, 'resolve', [...$typed, "{$option}={$id}"]);
 
+            [$all, $nothing] = $migration->attempt->direction === Direction::Up
+                ? ['after you finish it by hand', 'after you undo it by hand']
+                : ['after you make again by hand what went', 'after you undo the rest by hand'];
+
             // What to type is no SQL, and the rest can be saved to a file.
             ($this->out)(self::left($migration->attempt, $migration->file, $isLockOff));
-            ($this->err)("When the database has all of it, such as after you finish it by hand:\n\n  {$next('--applied')}\n\n"
-                . "When it has nothing of it, such as after you undo it by hand:\n\n  {$next('--rolled-back')}\n");
+            ($this->err)("When the database has all of it, such as {$all}:\n\n  {$next('--applied')}\n\n"
+                . "When it has nothing of it, such as {$nothing}:\n\n  {$next('--rolled-back')}\n");
         }
 
         if ($code !== ExitCode::Failed) {
@@ -457,24 +558,36 @@ final readonly class Console
         return $code;
     }
 
-    /** Whether a person at a terminal says yes to what is going to be recorded in production. */
-    private function isSaid(Baseline|Resolution $shown, Policy $policy, Database $database): bool
+    /**
+     * Whether a person at a terminal says yes, where there has to be one.
+     *
+     * @param string $so what did not happen when nobody does
+     */
+    private function isSaid(string $question, Database $database, string $so): bool
     {
         if ($this->read === null) {
-            ($this->err)("The policy file does not say that {$database->environment} is for development, so a person has to say this at a terminal, and there is none here. Nothing was recorded.\n");
+            ($this->err)("The policy file does not say that {$database->environment} is for development, so a person has to say this at a terminal, and there is none here. " . Str::capitalize($so) . ".\n");
 
             return false;
         }
 
-        $isYes = $this->isYes($shown instanceof Baseline
-            ? self::lists($shown) . "Record that {$database->name}, {$database->environment}, " . self::share($shown) . '?'
-            : self::question($shown, $database, new RunLock($database, $policy)->isOff), $this->read);
+        $isYes = $this->isYes($question, $this->read);
 
         if (!$isYes) {
-            ($this->err)("Nobody said yes, so nothing was recorded.\n");
+            ($this->err)("Nobody said yes, so {$so}.\n");
         }
 
         return $isYes;
+    }
+
+    /**
+     * The SQL that undoes some migrations, each under a comment.
+     *
+     * @param list<PlannedReversal> $reversals
+     */
+    private static function reversals(array $reversals): string
+    {
+        return Str::join(Arr::map($reversals, static fn (PlannedReversal $planned): string => self::undoing(Printable::name($planned->attempt), $planned->reversal)));
     }
 
     /**
@@ -609,7 +722,7 @@ final readonly class Console
      */
     private static function left(Attempt $attempt, ?MigrationFile $file, bool $isLockOff): string
     {
-        $statements = $attempt->recorded->statements();
+        $statements = $attempt->recorded->statements($attempt->direction);
         $difference = $file === null ? null : $attempt->recorded->compare($file);
 
         [$how, $doubt] = match (true) {
@@ -619,11 +732,11 @@ final readonly class Console
         };
 
         // In a transaction, each of those that ran can have left rows, and nothing else.
-        [$ran, $doubt] = Arr::contains($attempt->flags, Attempt::UNDONE)
-            ? [0, 'This was undone, but for rows in a table with no transactions:']
+        [$ran, $doubt] = Arr::contains($attempt->flags, Attempt::ROLLED_BACK)
+            ? [0, 'This was rolled back, but for rows in a table with no transactions:']
             : [$attempt->done, $doubt];
 
-        return '-- ' . Printable::name($attempt) . " stopped halfway: {$how}.\n\n"
+        return '-- ' . Printable::name($attempt) . ' stopped halfway' . ($attempt->direction === Direction::Down ? ', while it was undone' : '') . ": {$how}.\n\n"
             . self::section('This ran:', Arr::slice($statements, 0, $ran))
             . self::section($doubt, Arr::slice($statements, $ran, $attempt->done + 1 - $ran))
             . self::section('This did not run:', Arr::slice($statements, $attempt->done + 1))

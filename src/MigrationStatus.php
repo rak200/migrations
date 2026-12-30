@@ -41,10 +41,13 @@ final readonly class MigrationStatus implements Stringable
 
         $notes = match (true) {
             // With baseline, a person said that it never ran.
-            $attempt === null, !$this->standing->isPending(), Arr::contains($attempt->flags, Attempt::BASELINED) => [],
-            $attempt->state !== State::Failed => ['undone'],
-            $attempt->errorCode === null => ['failed'],
-            default => ['failed, with the error ' . Printable::line($attempt->errorCode)],
+            $attempt === null, Arr::contains($attempt->flags, Attempt::BASELINED) => [],
+            $attempt->state === State::Failed => [
+                ($attempt->direction === Direction::Up ? 'failed' : 'undoing it failed')
+                . ($attempt->errorCode === null ? '' : ', with the error ' . Printable::line($attempt->errorCode)),
+            ],
+            $attempt->direction === Direction::Up => [],
+            default => [$attempt->isHalfway() ? 'undoing it' : 'undone'],
         };
 
         // Each of these flags is the verb that a person typed.

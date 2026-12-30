@@ -19,10 +19,10 @@ use function stream_select;
 use function usleep;
 
 /**
- * The `watch` that `migrate` has beside it, in a process of its own.
+ * The `watch` that `migrate` and `down` have beside them, in a process of its own.
  *
- * It starts before `migrate` connects. One that starts later has the connection too, and when the runner
- * is killed, its lock stays for as long as that process lives.
+ * It starts before they connect. One that starts later has the connection too, and when the runner is
+ * killed, its lock stays for as long as that process lives.
  *
  * The input of the process is all that goes between the two. A line in it says that the run begins, and
  * its end says that the run is over, or that the runner is gone.

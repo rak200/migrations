@@ -63,6 +63,9 @@ final class ResolverTest extends TestCase
     /** The same for one alone, with the lock. */
     private const array RECORDED = ['lock', 'BEGIN', ...self::ADDED, 'COMMIT', 'release'];
 
+    /** What undid a migration when it was applied. */
+    private const string THEN = '{"format":1,"transaction":true,"erases":false,"steps":[[{"sql":"SELECT 3","parameters":[]}]]}';
+
     /** What is recorded of a `down()` that selects 0. */
     private const string DOWN = '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 0","parameters":[]}]]}';
 
@@ -95,7 +98,7 @@ final class ResolverTest extends TestCase
     #[DataProvider('sayings')]
     public function testWhatAPersonSaysIsOneAttemptMore(?array $last, bool $hasFile, bool $isApplied, array $row): void
     {
-        $recorded = ['then' => self::recorded($this->file('then'), 'what undoes it')];
+        $recorded = ['then' => self::recorded($this->file('then'), self::THEN)];
         $file = $this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: "yield new RawSql('SELECT 0');");
         $recorded['now'] = self::recorded($file, self::DOWN);
         $hasFile || unlink($file->path);
@@ -123,29 +126,29 @@ final class ResolverTest extends TestCase
     {
         yield 'cut short, and finished by hand' => [['state' => 'running'], true, true, ['up', 3, 'now', self::DOWN]];
 
-        yield 'cut short, and undone by hand' => [['state' => 'running'], true, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'cut short, and undone by hand' => [['state' => 'running'], true, false, ['down', 3, 'then', self::THEN]];
 
         yield 'stopped, and finished by hand' => [['state' => 'stopped'], true, true, ['up', 3, 'now', self::DOWN]];
 
-        yield 'stopped, and undone by hand' => [['state' => 'stopped'], true, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'stopped, and undone by hand' => [['state' => 'stopped'], true, false, ['down', 3, 'then', self::THEN]];
 
-        yield 'finished by hand, with its file gone' => [['state' => 'stopped'], false, true, ['up', 3, 'then', 'what undoes it']];
+        yield 'finished by hand, with its file gone' => [['state' => 'stopped'], false, true, ['up', 3, 'then', self::THEN]];
 
-        yield 'undone by hand, with its file gone' => [['state' => 'stopped'], false, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'undone by hand, with its file gone' => [['state' => 'stopped'], false, false, ['down', 3, 'then', self::THEN]];
 
         yield 'to be undone, and still there' => [['direction' => 'down', 'state' => 'stopped'], true, true, ['up', 3, 'now', self::DOWN]];
 
-        yield 'to be undone, and not there any more' => [['direction' => 'down', 'state' => 'running'], true, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'to be undone, and not there any more' => [['direction' => 'down', 'state' => 'running'], true, false, ['down', 3, 'then', self::THEN]];
 
         yield 'made by hand, and never run' => [null, true, true, ['up', 9, 'now', self::DOWN]];
 
         yield 'made by hand after it failed' => [['state' => 'failed'], true, true, ['up', 9, 'now', self::DOWN]];
 
-        yield 'made by hand after it was undone, with its file gone' => [['direction' => 'down'], false, true, ['up', 9, 'then', 'what undoes it']];
+        yield 'made by hand after it was undone, with its file gone' => [['direction' => 'down'], false, true, ['up', 9, 'then', self::THEN]];
 
-        yield 'applied, and not there any more' => [[], true, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'applied, and not there any more' => [[], true, false, ['down', 3, 'then', self::THEN]];
 
-        yield 'not undone, and not there any more' => [['direction' => 'down', 'state' => 'failed'], false, false, ['down', 3, 'then', 'what undoes it']];
+        yield 'not undone, and not there any more' => [['direction' => 'down', 'state' => 'failed'], false, false, ['down', 3, 'then', self::THEN]];
     }
 
     /** @param null|array<string, string> $last */

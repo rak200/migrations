@@ -31,12 +31,12 @@ final readonly class Attempt
     public const string BASELINED = 'baseline';
 
     /**
-     * The flag of one that stopped in a transaction. What ran of it was undone, but for the rows that it
+     * The flag of one that stopped in a transaction. What ran of it was rolled back, but for the rows that it
      * wrote to a table with no transactions.
      *
      * @internal
      */
-    public const string UNDONE = 'in a transaction';
+    public const string ROLLED_BACK = 'in a transaction';
 
     /** Takes what a row of the history holds. */
     public function __construct(
@@ -59,7 +59,7 @@ final readonly class Attempt
          * undo it too. It tells whether the file changed since.
          */
         public RecordedMigration $recorded,
-        /** How many statements it has. */
+        /** How many statements it has: the ones that apply the migration, or the ones that undo it. */
         public int $total,
         /** How many of them are known to have run. */
         public int $done,

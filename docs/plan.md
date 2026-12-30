@@ -77,7 +77,7 @@ A dropped column does not come back, and a renamed one breaks the code still run
 | `CREATE OR REPLACE` of a table or a database, which drops the one that is there | `CREATE` |
 | `CASCADE` when dropping a type, a domain, a collation or an extension on PostgreSQL, which drops the columns that use it | the same without `CASCADE` |
 
-This is about `up()`. A [`down()`](reversal.md#reversiblemigration) can drop what `up()` made.
+This is about `up()`. A [`down()`](reversal.md#reversiblemigration) can drop what `up()` made. In production, the command [refuses to run](down.md#in-production) one that can erase data.
 
 Dropping an index, a constraint, a trigger, a view, a routine, a default or a `NOT NULL` passes. A temporary table can go by `DROP TEMPORARY TABLE` on MariaDB, and by `ON COMMIT DROP` on PostgreSQL.
 

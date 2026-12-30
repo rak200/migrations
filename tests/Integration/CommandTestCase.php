@@ -34,6 +34,9 @@ abstract class CommandTestCase extends DatabaseTestCase
     /** The user of the project, who has every right on that database, and no other. */
     protected const string USER = 'migrations_user';
 
+    /** What the policy has where the environment of the project is for development. It is production otherwise. */
+    protected const string DEVELOPMENT = "->development('test')";
+
     /** Another user, who on MariaDB can read that database, and on PostgreSQL connect to it. */
     protected const string OTHER = 'migrations_other';
 
@@ -167,7 +170,18 @@ abstract class CommandTestCase extends DatabaseTestCase
      */
     final protected function startMigrate(string $options = '--lock-timeout=none'): RunningCommand
     {
-        $command = $this->start($this->command("migrate {$options}"));
+        return $this->startRun("migrate {$options}");
+    }
+
+    /**
+     * Starts a run, as {@see self::startMigrate()} does.
+     *
+     * @param string $typed the verb and its options, with a space between them
+     * @param string $calls what else the policy has
+     */
+    final protected function startRun(string $typed, string $calls = ''): RunningCommand
+    {
+        $command = $this->start($this->command($typed, $calls));
         // The database, an empty line, and the name of the migration.
         $said = $command->line() . $command->line() . $command->line();
 
@@ -182,12 +196,13 @@ abstract class CommandTestCase extends DatabaseTestCase
      * What starts the command of the project in a process of its own.
      *
      * @param string $typed the verb and its options, with a space between them
+     * @param string $calls what else the policy has
      *
      * @return non-empty-list<string>
      */
-    final protected function command(string $typed): array
+    final protected function command(string $typed, string $calls = ''): array
     {
-        return [PHP_BINARY, dirname(__DIR__, 2) . '/bin/migrations', ...explode(' ', $typed), '--config=' . $this->policy()];
+        return [PHP_BINARY, dirname(__DIR__, 2) . '/bin/migrations', ...explode(' ', $typed), '--config=' . $this->policy(calls: $calls)];
     }
 
     /**
@@ -235,15 +250,15 @@ abstract class CommandTestCase extends DatabaseTestCase
      */
     final protected static function withoutWatch(string $text): string
     {
-        return (string) preg_replace('~^  (?!Applied |Another )\S.*\n(?=    \d+ s: )|^    \d+ s: .*\n~m', '', $text);
+        return (string) preg_replace('~^  (?!Applied |Undone |Another )\S.*\n(?=    \d+ s: )|^    \d+ s: .*\n~m', '', $text);
     }
 
     /** The text, with letters in the place of what changes from one run to the next. */
     final protected function letters(string $text): string
     {
         return (string) preg_replace(
-            ['~[^\s/]+/' . self::DATABASE . '\b~', '~\d{4}-\d\d-\d\d \d\d:\d\d UTC~', '~\b\d+ s: ~', '~Applied in \d+\.\d s~'],
-            ['SERVER/' . self::DATABASE, 'YYYY-MM-DD HH:MM UTC', 'N s: ', 'Applied in N s'],
+            ['~[^\s/]+/' . self::DATABASE . '\b~', '~\d{4}-\d\d-\d\d \d\d:\d\d UTC~', '~\b\d+ s: ~', '~(Applied|Undone) in \d+\.\d s~'],
+            ['SERVER/' . self::DATABASE, 'YYYY-MM-DD HH:MM UTC', 'N s: ', '$1 in N s'],
             str_replace([$this->folder->path, dirname(__DIR__, 2) . '/bin/'], ['PROJECT', 'bin/'], $text)
         );
     }
