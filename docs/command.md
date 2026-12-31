@@ -1,6 +1,6 @@
 # The command
 
-`vendor/bin/migrations` takes a verb. Only the last seven use a database:
+`vendor/bin/migrations` takes a verb. Only the last eight use a database:
 
 | Verb | What it does |
 | --- | --- |
@@ -12,6 +12,7 @@
 | [`status`](#status) | says which migrations a database has, and which are pending |
 | [`resolve`](#resolve) | shows what ran of a migration that stopped halfway, and records what a person says of it |
 | [`baseline`](#baseline) | records which migrations a database has already, when it is older than them |
+| [`accept`](#accept) | shows what a new release of rak200/sql-builder writes in another way, and accepts it for every database |
 | [`watch`](#watch-and-cancel) | says what a run is doing on the server, until it ends |
 | [`cancel`](#watch-and-cancel) | stops the run that is going on, and its statement on the server |
 
@@ -114,6 +115,18 @@ For a database whose tables are older than the migrations. It records that the d
 
 `--to=` has to be there. `--connection=` and `-v` are as in [`status`](#status).
 
+## `accept`
+
+```
+vendor/bin/migrations accept
+vendor/bin/migrations accept --all
+vendor/bin/migrations accept 20261218101500
+```
+
+After a new release of rak200/sql-builder, a migration that ran can give other SQL, and [no run goes on](changes.md) then. Alone, it shows each one. With `--all`, or with a version, it accepts the new SQL in the place of what ran, and says so in [a file](accept.md#the-file) that goes with the code to every database. It changes none of them. [What to look at](accept.md#what-to-look-at) first, and [which database](accept.md#where-to-type-it) to type it on, is on a page of its own.
+
+With `--connection=` in production, it only shows them. That and `-v` are as in [`status`](#status).
+
 ## `watch` and `cancel`
 
 ```
@@ -130,7 +143,7 @@ Both are for another terminal, while a run goes on: `watch` shows [what it waits
 | Exit code | `ExitCode` | Meaning |
 | --- | --- | --- |
 | 0 | `ExitCode::Done` | done, or nothing to do |
-| 1 | `ExitCode::Failed` | failed, or refused. `resolve` alone ends so when a migration stopped halfway |
+| 1 | `ExitCode::Failed` | failed, or refused. `resolve` alone ends so when a migration stopped halfway, and `accept` when something is left to accept |
 | 2 | `ExitCode::Usage` | typed wrong, such as an option that does not exist: nothing ran |
 | 3 | `ExitCode::Pending` | migrations are pending, and nothing would stop a run. Only `status --check` ends so |
 | 4 | `ExitCode::Busy` | another session is in the way, and nothing is half done: worth another try |
@@ -152,6 +165,7 @@ What the verbs do is in classes, for a project that already has a console:
 | `Lint` | takes the targets, the migrations and the rules that are off, and gives `$errors` and `$warnings`, each a list of sentences |
 | [`Status`](status.md#status) | compares the migrations with the history of a database |
 | [`Resolver`](resolve.md#resolver) | records that a database has a migration, or that it does not, and [which ones an older database has](baseline.md#resolverbaseline) |
+| [`Acceptances`](accept.md#acceptances) | says which SQL a project accepts in the place of what ran, and writes the file |
 | `Console` | runs the whole command, with `run()` |
 
 `run()` takes the arguments as `$argv` has them, and gives an `ExitCode`:

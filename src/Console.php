@@ -20,6 +20,7 @@ use Rak200\Migrations\Exception\UnsupportedTargetException;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
 use Rak200\Utils\File;
+use Rak200\Utils\Iter;
 use Rak200\Utils\Regex;
 use Rak200\Utils\Str;
 use Throwable;
@@ -37,7 +38,10 @@ use function getcwd;
  */
 final readonly class Console
 {
-    /** Each verb: what it takes, the options that only it has, with their values or null for none, and what it does. */
+    /**
+     * Each verb: what it takes, between brackets when it can be left out, the options that only it has, with
+     * their values or null for none, and what it does.
+     */
     private const array VERBS = [
         'make' => ['<name>', ['--module' => '<module>'], 'Writes a new migration, and prints its path.'],
         'sql' => [null, ['--target' => '<engine>'], 'Prints the SQL of every migration, for one of the servers: mariadb or pgsql.'],
@@ -47,6 +51,7 @@ final readonly class Console
         'status' => [null, ['--connection' => '<name>', '--check' => null, '-v' => null], 'Says which migrations a database has, and which are pending. With --check, it exits 3 when some are, and 1 when something would stop a run.'],
         'resolve' => [null, ['--connection' => '<name>', '--applied' => '<version>', '--rolled-back' => '<version>', '-v' => null], 'Shows what ran of a migration that stopped halfway, and exits 1 when there is one. With --applied=, it records that the database has a migration, and with --rolled-back= that it does not. None of its SQL runs. In production, only a person at a terminal can say so.'],
         'baseline' => [null, ['--connection' => '<name>', '--to' => '<version|none>', '-v' => null], 'For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.'],
+        'accept' => ['[<version>]', ['--all' => null, '--connection' => '<name>', '-v' => null], 'Shows each migration that ran and gives other SQL now, such as after a new release of rak200/sql-builder, and exits 1 when there is one. With a version, it accepts the new SQL of that one in the place of what ran. With --all, it accepts that of every one that ran with the SQL of another release. It says so in a file beside the policy file, which goes with the code to every database, and it changes none of them. It takes no migration that was edited. In production, it only shows them.'],
         'watch' => [null, ['--connection' => '<name>', '-v' => null], 'Says what a run is doing on the server, and what it waits for, until it ends.'],
         'cancel' => [null, ['--connection' => '<name>', '-v' => null], 'Stops the run that is going on, and its statement on the server.'],
     ];
@@ -87,6 +92,7 @@ final readonly class Console
             static fn (string $argument): bool => Str::startsWith($argument, '-')
         );
         $verb = $words[0] ?? '';
+        $operands = Arr::slice($words, 1);
 
         if (Arr::contains($options, '--help') || Arr::contains($options, '-h')) {
             ($this->out)(self::help($program));
@@ -102,7 +108,7 @@ final readonly class Console
         }
 
         try {
-            $code = $this->verb($program, $verb, self::operand($verb, Arr::slice($words, 1)), $options);
+            $code = $this->verb($program, $verb, self::operand($verb, $operands), $options);
         } catch (BusyException $error) {
             ($this->err)("{$error->getMessage()}\n");
             $code = ExitCode::Busy;
@@ -148,7 +154,7 @@ final readonly class Console
                 $isSaid => 'The driver says: ' . Printable::text($said) . "\n\nWhen it is corrected, type this again:\n\n  ",
                 $said !== null => "This shows what the driver says, which can name the user and the server:\n\n  ",
                 default => "When it is corrected, type this again:\n\n  ",
-            } . self::next($program, $verb, $said === null || $isSaid ? $options : [...$options, '-v']) . "\n");
+            } . self::next($program, $verb, [...$operands, ...$options, ...($said === null || $isSaid ? [] : ['-v'])]) . "\n");
 
             return ExitCode::Failed;
         } catch (Throwable $error) {
@@ -189,6 +195,7 @@ final readonly class Console
             'status' => $this->status($policy, self::database($policy, $options['--connection']), Arr::hasKey($options, '--check')),
             'resolve' => $this->resolve($program, $policy, $options, $typed),
             'baseline' => $this->baseline($policy, $options),
+            'accept' => $this->accept($program, $policy, $options, $operand, $typed),
             default => Arr::hasKey($options, self::BESIDE)
                 ? $this->beside($policy, $options['--connection'], $options[self::BESIDE])
                 : $this->reach($verb, $policy, self::database($policy, $options['--connection'])),
@@ -567,6 +574,66 @@ final readonly class Console
     }
 
     /**
+     * Shows each migration that gives other SQL than what ran, or accepts that of the one with a version, or of
+     * every one that ran with the SQL of another release of rak200/sql-builder. It writes a file of the project,
+     * and nothing on the database.
+     *
+     * @param array<string, string> $options
+     * @param string                $which   the version, or nothing when none was typed
+     * @param list<string>          $typed   the options, as they were typed
+     */
+    private function accept(string $program, Policy $policy, array $options, string $which, array $typed): ExitCode
+    {
+        $isAll = Arr::hasKey($options, '--all');
+
+        if ($isAll && $which !== '') {
+            throw new InvalidCommandException('accept takes the version of a migration or --all, and not both.');
+        }
+
+        $database = self::database($policy, $options['--connection']);
+        $status = Status::of($database, $policy);
+        $migrations = $which === '' ? $status->migrations : self::of($status, $which);
+        $isProduction = $policy->isProduction($database->environment);
+        $isShown = $isProduction || !$isAll && $which === '';
+        $found = [];
+        $errors = [];
+        ($this->out)(self::heading($database, $status));
+
+        foreach ($migrations as $migration) {
+            $difference = $migration->difference;
+
+            if ($difference === null || $migration->error === null) {
+                // Where it stands says why there is nothing to accept of the one that was typed.
+                ($this->out)($which === '' ? '' : "{$migration}\n\n");
+            } elseif ($difference->isAcceptable() && (!$isAll || $difference->upgraded)) {
+                ($this->out)("{$difference}\n\n");
+                $found[] = $difference;
+            } else {
+                $errors[] = $migration->error;
+            }
+        }
+
+        if (!$isShown && $found !== []) {
+            $policy->accepted->with(...$found)->write();
+        }
+
+        // In production, what counts is that database alone.
+        $warnings = $isProduction || $found !== [] || $errors !== [] ? [] : self::silence($status);
+        $this->found(($isShown ? 'To accept: ' : 'Accepted: ') . Arr::count($found), $warnings, $errors);
+
+        if ($found !== []) {
+            [$say, $what] = match (true) {
+                $isProduction => [$this->err, "The policy file does not say that {$database->environment} is for development, so nothing is accepted from here. Type accept in development, on a database that has the SQL that ran, and deploy the file that it writes:\n\n  {$policy->accepted->path}\n"],
+                $isShown => [$this->err, "If the new SQL does the same to a database as what ran, this accepts it for every one:\n\n" . self::accepting($program, $found, $typed)],
+                default => [$this->out, "This file says so, and goes with the code to every database:\n\n  {$policy->accepted->path}\n"],
+            };
+            $say("\n{$what}");
+        }
+
+        return $errors === [] && ($found === [] || !$isShown) ? ExitCode::Done : ExitCode::Failed;
+    }
+
+    /**
      * Whether a person at a terminal says yes, where there has to be one.
      *
      * @param string $so what did not happen when nobody does
@@ -786,6 +853,49 @@ final readonly class Console
         return $statements === [] ? '' : "-- {$title}\n" . Printable::text(self::written($statements));
     }
 
+    /**
+     * What to type to accept some differences: all at once those of another release of rak200/sql-builder, and
+     * each of the others by its version.
+     *
+     * @param non-empty-list<Difference> $found
+     * @param list<string>               $typed
+     */
+    private static function accepting(string $program, array $found, array $typed): string
+    {
+        $words = Arr::map($found, static fn (Difference $difference): string => $difference->upgraded ? '--all' : Printable::id($difference->file));
+
+        return Str::join(Arr::map(Arr::unique($words), static fn (string $word): string => '  ' . self::next($program, 'accept', [$word, ...$typed]) . "\n"));
+    }
+
+    /**
+     * Says so when nothing differs, and nothing could: one release of rak200/sql-builder wrote all that ran.
+     *
+     * @return list<string>
+     */
+    private static function silence(Status $status): array
+    {
+        $release = RecordedSql::release();
+        $isOther = Iter::any($status->migrations, static fn (MigrationStatus $migration): bool => $migration->attempt?->isApplied() === true && $migration->attempt->recorded->release !== $release);
+
+        return $isOther ? [] : ["No other release of rak200/sql-builder than {$release}, which is installed, wrote what ran here. So this says nothing of a database that has the SQL of another."];
+    }
+
+    /**
+     * The migrations with the version that was typed. As in blog/20261218101500, it can have the module too, and
+     * without it that is the one of each module.
+     *
+     * @return non-empty-array<MigrationStatus>
+     */
+    private static function of(Status $status, string $which): array
+    {
+        $found = Arr::filter($status->migrations, static fn (MigrationStatus $migration): bool => Iter::any(
+            [$migration->file, $migration->attempt],
+            static fn (Attempt|MigrationFile|null $one): bool => $one !== null && ($which === Printable::id($one) || $which === "{$one->version}")
+        ));
+
+        return $found === [] ? throw new InvalidCommandException('There is no migration ' . Printable::line($which) . ', in the folders or in the history.') : $found;
+    }
+
     /** The first line of what a verb says of a database. */
     private static function heading(Database $database, Status $status): string
     {
@@ -856,7 +966,7 @@ final readonly class Console
     {
         $takes = self::VERBS[$verb][0];
 
-        if ($takes !== null && $typed === []) {
+        if ($takes !== null && $typed === [] && !Str::startsWith($takes, '[')) {
             throw new InvalidCommandException("{$verb} needs a {$takes}.");
         }
 
@@ -908,17 +1018,18 @@ final readonly class Console
     }
 
     /**
-     * A command to type next, with the options that it takes of the ones typed.
+     * A command to type next, with what it takes of what was typed.
      *
      * @param key-of<self::VERBS> $verb
-     * @param list<string>        $typed
+     * @param list<string>        $typed the options, and before them what the verb itself takes
      */
     private static function next(string $program, string $verb, array $typed): string
     {
-        $takes = [...self::VERBS[$verb][1], '--config' => '<file>'];
-        $options = Arr::filter($typed, static fn (string $option): bool => Arr::hasKey($takes, Str::before($option, '=')));
+        [$operand, $options] = self::VERBS[$verb];
+        $options = [...$options, '--config' => '<file>'];
+        $words = Arr::filter($typed, static fn (string $word): bool => Str::startsWith($word, '-') ? Arr::hasKey($options, Str::before($word, '=')) : $operand !== null);
 
-        return Str::join(Arr::map([$program, $verb, ...$options], self::quote(...)), ' ');
+        return Str::join(Arr::map([$program, $verb, ...$words], self::quote(...)), ' ');
     }
 
     /** A word of a command as it has to be typed, such as a path with a space. */

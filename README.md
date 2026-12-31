@@ -10,7 +10,7 @@
 
 Database migrations for PHP 8.4+, on [rak200/sql-builder](https://github.com/rak200/sql-builder), for MariaDB 12.3+ and PostgreSQL 18+.
 
-**Not usable yet.** Its command writes migrations, checks them, compares them with a database, applies them, undoes them, settles one that stopped halfway, and starts on a database that is older than them. Names can still change.
+**Not usable yet.** Its command writes migrations, checks them, compares them with a database, applies them, undoes them, settles one that stopped halfway, starts on a database that is older than them, and accepts what a new release of rak200/sql-builder writes in another way. Names can still change.
 
 The reference is in [docs/](docs/README.md), and what comes next in [ROADMAP.md](ROADMAP.md).
 

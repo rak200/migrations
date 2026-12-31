@@ -10,7 +10,9 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rak200\Migrations\Attempt;
+use Rak200\Migrations\Difference;
 use Rak200\Migrations\Direction;
+use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\MigrationStatus;
 use Rak200\Migrations\RecordedMigration;
 use Rak200\Migrations\Standing;
@@ -65,6 +67,25 @@ final class MigrationStatusTest extends TestCase
         yield 'a person said that the older database never had it' => ['pending  2026-12-26 14:18 UTC  blog/20260101000000_a (recorded by baseline)', Standing::Pending, self::ran(State::Done, Direction::Down, flags: ['baseline'])];
 
         yield 'a run that was given something' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Applied, self::ran(State::Done, flags: ['NoDrop off'])];
+    }
+
+    /** For the others that have one, the standing says it. */
+    #[DataProvider('differences')]
+    public function testItsLineSaysWhenTheProjectAcceptsOtherSql(string $line, Standing $standing, Attempt $attempt): void
+    {
+        $difference = new Difference(new MigrationFile('blog/20260101000000_a.php'), false, new RecordedMigration($attempt->recorded->target, 'a', 'b', '{"format":1,"steps":[]}'), null);
+
+        $this->assertSame($line, (string) new MigrationStatus($standing, 'blog/20260101000000_a', null, $attempt, difference: $difference));
+    }
+
+    /** @return iterable<string, array{string, Standing, Attempt}> */
+    public static function differences(): iterable
+    {
+        yield 'accepted' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a (other SQL now, accepted)', Standing::Applied, self::ran(State::Done)];
+
+        yield 'accepted, and recorded by a person' => ['applied  2026-12-26 14:18 UTC  blog/20260101000000_a (recorded by resolve, other SQL now, accepted)', Standing::Applied, self::ran(State::Done, flags: ['resolve'])];
+
+        yield 'not accepted' => ['changed  2026-12-26 14:18 UTC  blog/20260101000000_a', Standing::Changed, self::ran(State::Done)];
     }
 
     /** @param list<string> $flags */

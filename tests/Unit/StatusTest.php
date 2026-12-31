@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Acceptances;
 use Rak200\Migrations\Attempt;
 use Rak200\Migrations\Connection;
 use Rak200\Migrations\Database;
@@ -20,6 +21,7 @@ use Rak200\Migrations\MigrationStatus;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\Policy;
 use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\RecordedSql;
 use Rak200\Migrations\Rule;
 use Rak200\Migrations\State;
 use Rak200\Migrations\Status;
@@ -259,6 +261,7 @@ final class StatusTest extends TestCase
         $status = new Status(self::target(), [$file], [$ran]);
 
         $this->assertSame(['edited 20260101000000_a'], self::standings($status));
+        $this->assertEquals($ran->recorded->compare($file), $status->migrations[0]->difference);
         $this->assertSame([<<<TEXT
             {$file->path} gives other SQL than what ran. It was edited since.
 
@@ -274,18 +277,77 @@ final class StatusTest extends TestCase
             TEXT], $status->errors);
     }
 
-    public function testOneThatChangedByItselfIsNotCalledEdited(): void
+    /** @param string $body what its file gives now */
+    #[DataProvider('waysOut')]
+    public function testItSaysTheWayOutOfEachDifference(bool $isEdited, ?string $release, string $body, bool $isProduction, string $standing, string $way): void
     {
-        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 2');");
+        $file = $this->file(0, 'a', 'blog', $body);
         $then = self::recorded($this->file(1, 'then', null, "yield new RawSql('SELECT 1');"));
-        $ran = self::ran($file, recorded: new RecordedMigration($then->target, $then->checksum, $file->checksum(), $then->sql));
+        $ran = self::ran($file, recorded: new RecordedMigration($then->target, $then->checksum, $isEdited ? 'another' : $file->checksum(), $then->sql, release: $release === 'installed' ? RecordedSql::release() : $release));
 
-        $status = new Status(self::target(), [$file], [$ran]);
+        $status = new Status(self::target(), [$file], [$ran], isProduction: $isProduction);
 
-        $this->assertSame(['changed 20260101000000_a'], self::standings($status));
-        $this->assertCount(1, $status->errors);
-        $this->assertStringStartsWith("{$file->path} gives other SQL than what ran. It was not edited since: ", $status->errors[0]);
-        $this->assertStringEndsWith("\n\nSELECT 2;", $status->errors[0]);
+        $this->assertSame(["{$standing} blog/20260101000000_a"], self::standings($status));
+        $this->assertSame(["{$status->migrations[0]->difference}\n\n{$way}"], $status->errors);
+        $this->assertSame($status->errors[0], $status->migrations[0]->error);
+        $this->assertFalse($status->isDone());
+    }
+
+    /** @return iterable<string, array{bool, ?string, string, bool, string, string}> */
+    public static function waysOut(): iterable
+    {
+        $other = "yield new RawSql('SELECT 2');";
+        $undo = 'Undo the edit, and write the change in a new migration.';
+        $down = ' Or undo the migration with down, and apply it again.';
+        $format = ' If the edit changes no SQL, such as a comment, undo it, type accept, and make it again.';
+
+        yield 'edited' => [true, 'installed', $other, true, 'edited', $undo];
+
+        yield 'edited, in development' => [true, 'installed', $other, false, 'edited', $undo . $down];
+
+        yield 'edited, and with another release' => [true, '0.20.0', $other, true, 'edited', $undo . $format];
+
+        yield 'edited, and with another release, in development' => [true, '0.20.0', $other, false, 'edited', $undo . $down . $format];
+
+        yield 'edited, and not rendered' => [true, 'installed', 'yield 1;', true, 'edited', $undo];
+
+        foreach (['installed', '0.20.0'] as $release) {
+            yield "not rendered, {$release}" => [false, $release, 'yield 1;', false, 'changed', 'Correct that, or make the file of the migration give what ran, such as with a RawSql.'];
+        }
+
+        foreach (['0.20.0', null] as $release) {
+            yield 'with another release, ' . ($release ?? 'unknown') => [false, $release, $other, false, 'changed', 'If both do the same to a database, type accept --all in development, and deploy the file that it writes. If not, make the file of the migration give what ran, such as with a RawSql.'];
+        }
+
+        yield 'with the same release' => [false, 'installed', $other, true, 'changed', 'Undo what changed it. Or, if both do the same to a database, type accept blog/20260101000000 in development, and deploy the file that it writes.'];
+    }
+
+    /** Whatever changed it, such as a comment that was edited after a new release. */
+    public function testOneWithOtherSqlThatTheProjectAcceptsIsApplied(): void
+    {
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 1');");
+        $ran = self::ran($file);
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 1 NULL');");
+        $accepted = $this->accepted($ran, $file);
+
+        $status = new Status(self::target(), [$file], [$ran], accepted: $accepted);
+
+        $this->assertSame([['applied 20260101000000_a'], [], [], true], [self::standings($status), $status->errors, $status->warnings, $status->isDone()]);
+        $this->assertSame([null, true], [$status->migrations[0]->error, $status->migrations[0]->difference?->edited]);
+
+        $file = $this->file(0, 'a', null, "yield new RawSql('SELECT 2');");
+
+        $this->assertSame(['edited 20260101000000_a'], self::standings(new Status(self::target(), [$file], [$ran], accepted: $accepted)));
+    }
+
+    public function testOneRenamedWithSqlThatTheProjectAcceptsIsNoticed(): void
+    {
+        $old = self::ran($this->file(0, 'old', null, "yield new RawSql('SELECT 1');"));
+        $file = $this->file(1, 'new', null, "yield new RawSql('SELECT 1 NULL');");
+        $accepted = $this->accepted($old, $file);
+
+        $this->assertSame(['missing 20260101000000_old', 'renamed 20260101000001_new'], self::standings(new Status(self::target(), [$file], [$old], accepted: $accepted)));
+        $this->assertSame(['missing 20260101000000_old', 'pending 20260101000001_new'], self::standings(new Status(self::target(), [$file], [$old])));
     }
 
     public function testOnesWithNoFileAreAWarning(): void
@@ -520,6 +582,24 @@ final class StatusTest extends TestCase
         $this->assertCount(1, Status::of($database, $policy)->errors);
     }
 
+    public function testItReadsWhatTheProjectAccepts(): void
+    {
+        $file = $this->folder->migration("yield new RawSql('SELECT 1 NULL');", 'migrations/20260101000000_a.php');
+        $calls = "->targets('12.3')->folders('migrations')->turnOff(Rak200\\Migrations\\Rule::RightDatabase)";
+        $answers = [
+            'SELECT table_comment' => 'rak200/migrations, format 1',
+            'SELECT h.*' => [self::row(['version' => '20260101000000', 'name' => 'a', 'checksum' => 'what ran'])],
+            'SELECT EXISTS' => 1,
+            'SELECT l.' => [],
+        ];
+
+        foreach (['what it gives' => 'edited', self::recorded($file)->checksum => 'applied'] as $checksum => $standing) {
+            [$database, $policy] = $this->database($answers, fn (): Policy => $this->folder->accepting('what ran', $checksum, $calls));
+
+            $this->assertSame(["{$standing} 20260101000000_a"], self::standings(Status::of($database, $policy)));
+        }
+    }
+
     public function testItAsksForOlderTablesOnlyWhenNothingRan(): void
     {
         $this->folder->migration("yield new RawSql('SELECT 1');", 'migrations/20260101000000_a.php');
@@ -586,6 +666,12 @@ final class StatusTest extends TestCase
         $path = $this->folder->migration($body, ($module === null ? '' : "{$module}/") . "2026010100000{$number}_{$name}.php")->path;
 
         return new MigrationFile($path, $module);
+    }
+
+    /** The SQL that a file gives, accepted in the place of what ran. */
+    private function accepted(Attempt $ran, MigrationFile $file): Acceptances
+    {
+        return $this->folder->accepting($ran->recorded->checksum, self::recorded($file)->checksum, "->targets('12.3')->folders('.')")->accepted;
     }
 
     private static function target(): Target
@@ -680,6 +766,7 @@ final class StatusTest extends TestCase
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
             'down_sql' => null,
+            'sql_builder_version' => null,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,

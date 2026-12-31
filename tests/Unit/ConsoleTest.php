@@ -15,6 +15,7 @@ use Rak200\Migrations\ExitCode;
 use Rak200\Migrations\MigrationFile;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\RecordedSql;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\FakePdo;
 use Rak200\Migrations\Tests\Fixtures\Processes;
@@ -24,6 +25,7 @@ use RuntimeException;
 
 use function array_filter;
 use function array_map;
+use function array_reverse;
 use function array_slice;
 use function array_values;
 use function chdir;
@@ -34,6 +36,7 @@ use function getcwd;
 use function getmypid;
 use function glob;
 use function implode;
+use function json_decode;
 use function rtrim;
 use function str_replace;
 use function str_starts_with;
@@ -70,6 +73,9 @@ final class ConsoleTest extends TestCase
 
         bin/migrations baseline [--connection=<name>] --to=<version|none> [-v] [--config=<file>]
             For a database that is older than its migrations. It records that the database has each one up to a version, or none of them, and lists them. None of their SQL runs. In production, only a person at a terminal can say so.
+
+        bin/migrations accept [<version>] [--all] [--connection=<name>] [-v] [--config=<file>]
+            Shows each migration that ran and gives other SQL now, such as after a new release of rak200/sql-builder, and exits 1 when there is one. With a version, it accepts the new SQL of that one in the place of what ran. With --all, it accepts that of every one that ran with the SQL of another release. It says so in a file beside the policy file, which goes with the code to every database, and it changes none of them. It takes no migration that was edited. In production, it only shows them.
 
         bin/migrations watch [--connection=<name>] [-v] [--config=<file>]
             Says what a run is doing on the server, and what it waits for, until it ends.
@@ -1534,6 +1540,272 @@ final class ConsoleTest extends TestCase
             TEXT], $this->type('baseline', '--to=none'));
     }
 
+    /** With nothing else typed, it says what to type, and writes nothing. */
+    public function testAcceptShowsWhatNoEditChanged(): void
+    {
+        [$first, $second] = [$this->changed('20260101000000_a'), $this->changed('20260102000000_b', release: RecordedSql::release())];
+        $rows = [...$this->others(), $first, $second, $this->changed('20260103000000_c', release: null)];
+        $this->connections(['the test' => self::database($rows)], '->development("production")');
+        $installed = RecordedSql::release();
+        $differ = static fn (string $name, string $why): string => <<<TEXT
+            {$name}.php gives other SQL than what ran. It was not edited since, and rak200/sql-builder {$why}
+
+            Where they differ, this ran:
+
+            SELECT "{$name}" NULL;
+
+            Where they differ, it gives this now:
+
+            SELECT "{$name}";
+
+
+            TEXT;
+
+        [$code, $out, $err] = $this->type('accept', '--connection=the test', '-v');
+
+        $this->assertSame([ExitCode::Failed, <<<'TEXT'
+
+            If the new SQL does the same to a database as what ran, this accepts it for every one:
+
+              bin/migrations accept --all '--connection=the test' -v
+              bin/migrations accept 20260102000000 '--connection=the test' -v
+
+            TEXT], [$code, $err]);
+        $this->assertSame(
+            "db-1/app, production\n\n"
+            . $differ('20260101000000_a', "went from 0.20.0 to {$installed}.")
+            . $differ('20260102000000_b', "is still {$installed}: the policy file, or something else that it uses, changed that.")
+            . $differ('20260103000000_c', "went from an unknown release to {$installed}.")
+            . "To accept: 3. Warnings: 0. Errors: 0.\n",
+            str_replace("{$this->folder->path}/migrations/", '', $out)
+        );
+        $this->assertFileDoesNotExist('migrations.accepted.json');
+    }
+
+    public function testAcceptAllTakesWhatRanWithTheSqlOfAnotherRelease(): void
+    {
+        $rows = [$this->changed('20260101000000_a'), $this->changed('20260102000000_b', release: null), ...$this->others()];
+        $this->connections(['default' => self::database($rows)], '->development("production")');
+
+        [$code, $out, $err] = $this->type('accept', '--all');
+
+        $path = "{$this->folder->path}/migrations.accepted.json";
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertStringContainsString("SELECT \"20260101000000_a\" NULL;\n", $out);
+        $this->assertStringContainsString("SELECT \"20260102000000_b\" NULL;\n", $out);
+        $this->assertStringEndsWith("\n\nAccepted: 2. Warnings: 0. Errors: 0.\n\nThis file says so, and goes with the code to every database:\n\n  {$path}\n", $out);
+        $this->assertSame(['20260101000000_a', '20260102000000_b'], self::accepted($path));
+
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nAccepted: 0. Warnings: 0. Errors: 0.\n", ''], $this->type('accept', '--all'));
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nTo accept: 0. Warnings: 0. Errors: 0.\n", ''], $this->type('accept'));
+        $this->assertStringContainsString("  20260101000000_a (other SQL now, accepted)\n", $this->type('status')[1]);
+    }
+
+    public function testARunGoesOnWithWhatIsAccepted(): void
+    {
+        $row = $this->changed('20260101000000_a');
+        $this->folder->migration("yield new RawSql('SELECT 2');", 'migrations/20260102000000_b.php');
+        $this->connections(['default' => self::database([$row], more: self::RUN)], '->development("production")');
+        $this->assertSame([ExitCode::Failed, ExitCode::Failed], [$this->type('status', '--check')[0], $this->type('migrate')[0]]);
+
+        $this->assertSame(ExitCode::Done, $this->type('accept', '--all')[0]);
+
+        $this->assertSame(ExitCode::Pending, $this->type('status', '--check')[0]);
+        [$code, $out] = $this->type('migrate');
+        $this->assertSame(ExitCode::Done, $code);
+        $this->assertStringEndsWith("\n\nApplied: 1.\n", $out);
+    }
+
+    /** It takes the others all the same, and does not end as when there is nothing left. */
+    public function testAcceptAllLeavesWhatAnotherReleaseIsNoReasonFor(): void
+    {
+        $edited = ['file_checksum' => 'of then'] + $this->changed('20260104000000_d');
+        $wrong = $this->changed('20260105000000_e', now: 'yield 1;');
+        $this->connections(['default' => self::database([$this->changed('20260101000000_a'), $this->changed('blog/20260102000000_b', release: RecordedSql::release()), $edited, $wrong])], '->development("production")->folders("modules/*")');
+
+        [$code, $out, $err] = $this->type('accept', '--all');
+
+        $this->assertSame([ExitCode::Failed, ''], [$code, $err]);
+        $this->assertStringContainsString("\n\nerror: {$this->folder->path}/modules/blog/20260102000000_b.php gives other SQL than what ran. It was not edited since, ", $out);
+        $this->assertStringContainsString("\n\nUndo what changed it. Or, if both do the same to a database, type accept blog/20260102000000 in development, and deploy the file that it writes.\n\n", $out);
+        $this->assertStringContainsString("\n\nerror: {$this->folder->path}/migrations/20260104000000_d.php gives other SQL than what ran. It was edited since, ", $out);
+        $this->assertStringContainsString("\n\nerror: {$this->folder->path}/migrations/20260105000000_e.php ran, and cannot be rendered now. ", $out);
+        $this->assertStringContainsString("\n\nAccepted: 1. Warnings: 0. Errors: 3.\n\nThis file says so, ", $out);
+        $this->assertSame(['20260101000000_a'], self::accepted('migrations.accepted.json'));
+
+        $this->assertSame(ExitCode::Done, $this->type('accept', 'blog/20260102000000')[0], 'By its version, it takes it.');
+        $this->assertSame(['20260101000000_a', 'blog/20260102000000_b'], self::accepted('migrations.accepted.json'));
+
+        [$code, $out] = $this->type('accept', '20260104000000');
+
+        $this->assertSame(ExitCode::Failed, $code);
+        $this->assertStringEndsWith(" If the edit changes no SQL, such as a comment, undo it, type accept, and make it again.\n\nAccepted: 0. Warnings: 0. Errors: 1.\n", $out);
+    }
+
+    /** @param list<string> $names the ones that it takes */
+    #[TestWith(['20260101000000', ['20260101000000_a', 'blog/20260101000000_a']])]
+    #[TestWith(['blog/20260101000000', ['blog/20260101000000_a']])]
+    public function testAcceptTakesTheOnesWithAVersionAlone(string $typed, array $names): void
+    {
+        $rows = [$this->changed('20260101000000_a'), $this->changed('blog/20260101000000_a'), $this->changed('20260102000000_b')];
+        $this->connections(['default' => self::database($rows)], '->development("production")->folders("modules/*")');
+
+        [$code, $out, $err] = $this->type('accept', $typed);
+
+        $this->assertSame([ExitCode::Done, ''], [$code, $err]);
+        $this->assertStringContainsString('Accepted: ' . count($names) . '. Warnings: 0. Errors: 0.', $out);
+        $this->assertStringNotContainsString('20260102000000_b', $out);
+        $this->assertSame($names, self::accepted('migrations.accepted.json'));
+    }
+
+    #[TestWith([])]
+    #[TestWith(['--all'])]
+    #[TestWith(['20260101000000'])]
+    public function testInProductionAcceptOnlyShows(string ...$typed): void
+    {
+        $this->connections(['default' => self::database([$this->changed('20260101000000_a')])]);
+
+        [$code, $out, $err] = $this->type('accept', ...$typed);
+
+        $this->assertSame([ExitCode::Failed, <<<TEXT
+
+            The policy file does not say that production is for development, so nothing is accepted from here. Type accept in development, on a database that has the SQL that ran, and deploy the file that it writes:
+
+              {$this->folder->path}/migrations.accepted.json
+
+            TEXT], [$code, $err]);
+        $this->assertStringStartsWith("db-1/app, production\n\n{$this->folder->path}/migrations/20260101000000_a.php gives other SQL than what ran. ", $out);
+        $this->assertStringEndsWith("\n\nTo accept: 1. Warnings: 0. Errors: 0.\n", $out);
+        $this->assertFileDoesNotExist('migrations.accepted.json');
+    }
+
+    /**
+     * As a database that was built after the new release does, where another one can have what does not go on.
+     *
+     * @param list<array<string, null|int|string>> $rows
+     */
+    #[DataProvider('silent')]
+    public function testWhereNoOtherReleaseWroteWhatRanAcceptSaysSo(array $rows, string $count, string ...$typed): void
+    {
+        $this->folder->migration("yield new RawSql('SELECT \"20260101000000_a\"');", 'migrations/20260101000000_a.php');
+        $this->connections(['default' => self::database($rows, self::IDLE)], '->development("production")');
+
+        $release = RecordedSql::release();
+        $this->assertSame([ExitCode::Done, <<<TEXT
+            db-1/app, production. A run is going on, so this can change at any moment.
+
+            warning: No other release of rak200/sql-builder than {$release}, which is installed, wrote what ran here. So this says nothing of a database that has the SQL of another.
+
+            {$count}: 0. Warnings: 1. Errors: 0.
+
+            TEXT, ''], $this->type('accept', ...$typed));
+        $this->assertFileDoesNotExist('migrations.accepted.json');
+    }
+
+    /** @return iterable<string, array{0: list<array<string, null|int|string>>, 1: string, 2?: string}> */
+    public static function silent(): iterable
+    {
+        $folder = new TemporaryFolder();
+        $ran = self::row($folder->migration("yield new RawSql('SELECT \"20260101000000_a\"');", '20260101000000_a.php'));
+        $folder->remove();
+
+        yield 'nothing ran' => [[], 'To accept'];
+
+        yield 'this release wrote it' => [[$ran], 'To accept'];
+
+        yield 'with --all' => [[$ran], 'Accepted', '--all'];
+
+        yield 'another one wrote what left nothing' => [[['state' => 'failed', 'sql_builder_version' => '0.20.0'] + $ran], 'To accept'];
+    }
+
+    /** What counts there is that database alone, and a pipeline can ask at every deploy. */
+    #[TestWith(['accept'])]
+    #[TestWith(['accept', '--all'])]
+    public function testInProductionAcceptSaysNothingOfOtherDatabases(string ...$typed): void
+    {
+        $ran = self::row($this->folder->migration("yield new RawSql('SELECT \"20260101000000_a\"');", 'migrations/20260101000000_a.php'));
+        $this->connections(['default' => self::database([$ran])]);
+
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\nTo accept: 0. Warnings: 0. Errors: 0.\n", ''], $this->type(...$typed));
+    }
+
+    /**
+     * Something is left here, and that is enough to say.
+     *
+     * @param array<string, string> $changes
+     */
+    #[TestWith(['To accept: 1. Warnings: 0. Errors: 0.', []])]
+    #[TestWith(['To accept: 0. Warnings: 0. Errors: 1.', ['file_checksum' => 'of then']])]
+    public function testWhereSomethingDiffersThereIsNoWarningOfOtherDatabases(string $count, array $changes): void
+    {
+        $this->connections(['default' => self::database([$changes + $this->changed('20260101000000_a', release: RecordedSql::release())])], '->development("production")');
+
+        [$code, $out] = $this->type('accept');
+
+        $this->assertSame(ExitCode::Failed, $code);
+        $this->assertStringContainsString("\n\n{$count}\n", $out);
+    }
+
+    /** @param string $line where it stands */
+    #[TestWith(['20251231000000', 'applied  2026-12-26 14:18 UTC  20251231000000_other'])]
+    #[TestWith(['20260201000000', 'pending                        20260201000000_pending'])]
+    #[TestWith(['20260202000000', 'stopped  2026-12-26 14:18 UTC  20260202000000_stopped'])]
+    public function testOfOneWithNothingToAcceptItSaysWhereItStands(string $typed, string $line): void
+    {
+        $this->connections(['default' => self::database([$this->changed('20260101000000_a'), ...$this->others()])], '->development("production")');
+
+        $this->assertSame([ExitCode::Done, "db-1/app, production\n\n{$line}\n\nAccepted: 0. Warnings: 0. Errors: 0.\n", ''], $this->type('accept', $typed));
+    }
+
+    public function testAcceptOfWhatDoesNotGiveTheSameSqlTwiceEndsWithTheSameCommand(): void
+    {
+        $row = $this->changed('20260101000000_a', now: "yield new RawSql('SELECT \"' . uniqid(more_entropy: true) . '\"');");
+        $this->connections(['default' => self::database([$row])], '->development("production")');
+
+        [$code, , $err] = $this->type('accept', '--config=migrations.php', '20260101000000');
+
+        $this->assertSame([ExitCode::Failed, <<<TEXT
+            {$this->folder->path}/migrations/20260101000000_a.php did not give the same SQL twice, so nothing was accepted. Where it has a random value, write in its place the one that ran.
+
+            When it is corrected, type this again:
+
+              bin/migrations accept 20260101000000 --config=migrations.php
+
+            TEXT], [$code, $err]);
+        $this->assertFileDoesNotExist('migrations.accepted.json');
+    }
+
+    #[TestWith([false, 'accept takes the version of a migration or --all, and not both.', '20260101000000', '--all'])]
+    #[TestWith([false, "accept does not take '20260102000000'.", '20260101000000', '20260102000000'])]
+    #[TestWith([true, 'There is no migration 20260101000000_a, in the folders or in the history.', '20260101000000_a'])]
+    #[TestWith([true, 'There is no migration a\u{A}, in the folders or in the history.', "a\n"])]
+    public function testAcceptSaysWhatItCannotTake(bool $connects, string $message, string ...$typed): void
+    {
+        $row = $this->changed('20260101000000_a');
+        $this->connections(['default' => $connects ? self::database([$row]) : 'throw new LogicException("It connected.")'], '->development("production")');
+
+        $this->assertSame([ExitCode::Usage, '', "{$message}\n\n  bin/migrations accept [<version>] [--all] [--connection=<name>] [-v] [--config=<file>]\n"], $this->type('accept', ...$typed));
+        $this->assertFileDoesNotExist('migrations.accepted.json');
+    }
+
+    /** Lint checks it too, as it reads the policy file. */
+    public function testAFileOfWhatIsAcceptedThatCannotBeReadStopsEveryVerb(): void
+    {
+        $this->connections(['default' => 'throw new LogicException("It connected.")']);
+        $path = $this->folder->write('migrations.accepted.json', '<<<<<<< HEAD');
+
+        foreach (['accept', 'migrate', 'lint'] as $verb) {
+            $this->assertSame([ExitCode::Failed, '', <<<TEXT
+                {$path} is not JSON, or is not whole. After a merge it can have the marks of git in it. It takes the entries of both sides.
+
+                When it is corrected, this checks every migration:
+
+                  bin/migrations lint
+
+                TEXT], $this->type($verb));
+        }
+    }
+
     /**
      * @param array<string, string> $changes
      * @param non-empty-string      $message
@@ -1556,6 +1828,7 @@ final class ConsoleTest extends TestCase
     #[TestWith(['down'])]
     #[TestWith(['status'])]
     #[TestWith(['resolve'])]
+    #[TestWith(['accept'])]
     #[TestWith(['watch'])]
     #[TestWith(['cancel'])]
     public function testWhatTheDriverSaysOfAFailureIsShownWhenAsked(string $verb): void
@@ -1582,6 +1855,14 @@ final class ConsoleTest extends TestCase
               bin/migrations {$verb} -v --connection=test
 
             TEXT], $this->type($verb, '-v', '--connection=test'));
+    }
+
+    /** What it takes with no name, too. */
+    public function testTheSameCommandHasAllThatWasTyped(): void
+    {
+        $this->connections(['test' => 'throw new PDOException("SQLSTATE[HY000] [1045] No.")']);
+
+        $this->assertStringEndsWith("\n\n  bin/migrations accept 20260101000000 --connection=test -v\n", $this->type('accept', '--connection=test', '20260101000000')[2]);
     }
 
     #[TestWith(['watch', "No run is going on in db-1/app.\n"])]
@@ -1890,6 +2171,7 @@ final class ConsoleTest extends TestCase
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
             'down_sql' => $recorded->downSql,
+            'sql_builder_version' => $recorded->release,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,
@@ -1897,6 +2179,49 @@ final class ConsoleTest extends TestCase
             'finished_at' => '2026-12-26 14:18:41.000000',
             'flags' => '[]',
         ];
+    }
+
+    /**
+     * Writes a migration, and gives what the history has of it: the SQL that it gave before something outside its
+     * file changed.
+     *
+     * @param string      $name    its module, when it is in one, its version and its name
+     * @param null|string $release the release that wrote what ran, or null when nothing says which
+     * @param null|string $now     the body of its `up()`
+     *
+     * @return array<string, null|int|string>
+     */
+    private function changed(string $name, ?string $release = '0.20.0', ?string $now = null): array
+    {
+        [$file, $module] = [...array_reverse(explode('/', $name)), null];
+        $folder = $module === null ? 'migrations' : "modules/{$module}";
+        $row = self::row($this->folder->migration("yield new RawSql('SELECT \"{$file}\" NULL');", "{$folder}/{$file}.php"));
+
+        return [
+            'module' => $module,
+            'file_checksum' => $this->folder->migration($now ?? "yield new RawSql('SELECT \"{$file}\"');", "{$folder}/{$file}.php")->checksum(),
+            'sql_builder_version' => $release,
+        ] + $row;
+    }
+
+    /** @return list<array<string, null|int|string>> what the history has of others: one that is as it was, one that stopped, and one that never ran */
+    private function others(): array
+    {
+        $this->folder->migration("yield new RawSql('SELECT 7');", 'migrations/20260201000000_pending.php');
+
+        return [
+            self::row($this->folder->migration("yield new RawSql('SELECT 8');", 'migrations/20251231000000_other.php')),
+            self::row($this->folder->migration("yield new RawSql('SELECT 9');", 'migrations/20260202000000_stopped.php'), ['state' => 'stopped']),
+        ];
+    }
+
+    /** @return list<string> the migrations in the file of what is accepted */
+    private static function accepted(string $path): array
+    {
+        /** @var array{accepted: list<array{migration: string}>} $read */
+        $read = json_decode((string) file_get_contents($path), true);
+
+        return array_map(static fn (array $entry): string => $entry['migration'], $read['accepted']);
     }
 
     /** @return list<list<mixed>> each attempt that the last command added: the module, the version, the name and the direction */

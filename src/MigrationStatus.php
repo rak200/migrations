@@ -27,7 +27,12 @@ final readonly class MigrationStatus implements Stringable
         /** Its last attempt on the database, or null when there was none. */
         public ?Attempt $attempt,
         /** Why no run goes on because of it, or null when it stops none. */
-        public ?string $error = null
+        public ?string $error = null,
+        /**
+         * How what its file gives now is not what ran, or null when it is the same. The project accepts that of
+         * one that is applied.
+         */
+        public ?Difference $difference = null
     ) {}
 
     /**
@@ -55,6 +60,10 @@ final readonly class MigrationStatus implements Stringable
             if ($attempt !== null && Arr::contains($attempt->flags, $verb)) {
                 $notes[] = "recorded by {$verb}";
             }
+        }
+
+        if ($this->standing === Standing::Applied && $this->difference !== null) {
+            $notes[] = 'other SQL now, accepted';
         }
 
         return Str::padEnd($this->standing->value, 9) . Str::padEnd($time, 22) . $this->name . ($notes === [] ? '' : ' (' . Str::join($notes, ', ') . ')');

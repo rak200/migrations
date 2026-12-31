@@ -4,13 +4,9 @@ Pending work, ordered. Released history lives in `CHANGELOG.md`; a delivered ent
 
 ## 0.1.0 — the core
 
-- #17 — accept once a difference that comes from sql-builder alone
-
-And then:
-
 - #18 — a guide: first steps, safe changes and production
 
-No release is cut before the last of them.
+No release is cut before it.
 
 ## After it
 

@@ -11,7 +11,7 @@ namespace Rak200\Migrations;
  */
 enum Standing: string
 {
-    /** It ran, and its file gives the same SQL. */
+    /** It ran, and its file gives the same SQL, or one that the project accepts in its place. */
     case Applied = 'applied';
 
     /** It has not run, or what it did was undone. */

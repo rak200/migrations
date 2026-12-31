@@ -10,6 +10,7 @@ use PDOException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Acceptances;
 use Rak200\Migrations\Connection;
 use Rak200\Migrations\Exception\ConnectionException;
 use Rak200\Migrations\Exception\InvalidPolicyException;
@@ -126,6 +127,37 @@ final class PolicyTest extends TestCase
         } finally {
             chdir($current);
         }
+    }
+
+    /** As one that starts an application can do, too. */
+    public function testItReadsWhatTheProjectAcceptsFromAFileBesideItsOwn(): void
+    {
+        $this->folder->mkdir('elsewhere');
+        $policy = "<?php\n\nchdir(__DIR__ . '/elsewhere');\n\nreturn Rak200\\Migrations\\Policy::create()->targets(pgsql: '18')->folders('migrations');";
+        [$with, $without] = [$this->folder->write('migrations.php', $policy), $this->folder->write('other.v2.php', $policy)];
+        $path = $this->folder->write('migrations.accepted.json', '{"format":1,"accepted":[{"migration":"a","server":"pgsql","checksums":{"ran":"a","now":"b"}}]}');
+        $current = (string) getcwd();
+
+        try {
+            chdir($this->folder->path);
+            $accepted = Policy::load('migrations.php')->accepted;
+            $this->assertSame([$path, true], [$accepted->path, $accepted->isSame('a', 'b')]);
+            $this->assertEquals($accepted, Policy::load($with)->accepted);
+            $this->assertEquals(new Acceptances("{$this->folder->path}/other.v2.accepted.json"), Policy::load($without)->accepted);
+        } finally {
+            chdir($current);
+        }
+
+        $this->assertEquals(new Acceptances(), Policy::create()->accepted);
+    }
+
+    public function testItRefusesAFileOfWhatTheProjectAcceptsThatItCannotRead(): void
+    {
+        $path = $this->folder->write('migrations.accepted.json', '{');
+
+        $this->expectExceptionObject(new InvalidPolicyException("{$path} is not JSON, or is not whole. After a merge it can have the marks of git in it. It takes the entries of both sides."));
+
+        $this->load("->targets(pgsql: '18')->folders('migrations')");
     }
 
     public function testItSaysHowMariaDbReadsASchemaAndKeepsAUuid(): void

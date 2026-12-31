@@ -28,7 +28,9 @@ final readonly class RecordedMigration
         /** Its steps, as JSON. */
         public string $sql,
         /** What undoes it, as JSON, or null when nothing does. {@see Attempt::isBetweenSteps()} says of which part. */
-        public ?string $downSql = null
+        public ?string $downSql = null,
+        /** The release of rak200/sql-builder that wrote its SQL, such as `0.21.0`, or null when nothing says which. */
+        public ?string $release = null
     ) {}
 
     /**
@@ -46,7 +48,8 @@ final readonly class RecordedMigration
             RecordedSql::checksum($steps),
             $migration->fileChecksum,
             RecordedSql::encode($steps),
-            $reversal === null ? null : RecordedSql::encodeReversal($reversal)
+            $reversal === null ? null : RecordedSql::encodeReversal($reversal),
+            RecordedSql::release()
         );
     }
 
@@ -89,17 +92,31 @@ final readonly class RecordedMigration
         try {
             $now = self::fromPlan(new PlannedMigration($file, $this->target));
         } catch (InvalidMigrationException $error) {
-            return new Difference($file, $edited, $this->statements(), [], $error);
+            return new Difference($file, $edited, $this, null, $error);
         }
 
-        return $now->checksum === $this->checksum
-            ? null
-            : new Difference($file, $edited, $this->statements(), $now->statements());
+        return $now->checksum === $this->checksum ? null : new Difference($file, $edited, $this, $now);
     }
 
     /**
-     * What there is to record of it now, when the file gives the same SQL and something else to undo it, such
-     * as a `down()` written since. Null when that is the same too, or when the SQL is not.
+     * Whether a file gives the SQL that ran, or one that the project accepts in its place.
+     *
+     * @internal
+     *
+     * @throws InvalidRecordException when what was recorded cannot be read
+     */
+    public function isOf(MigrationFile $file, Acceptances $accepted): bool
+    {
+        $difference = $this->compare($file);
+
+        return $difference === null || $accepted->has($difference);
+    }
+
+    /**
+     * What there is to record of it now, when the file gives something else to undo it, such as a `down()`
+     * written since. Null when that is the same, or when the file is not of this SQL, as {@see self::isOf()} says.
+     *
+     * What ran stays as it was, also where the project accepts another SQL in its place.
      *
      * @internal
      *
@@ -109,15 +126,15 @@ final readonly class RecordedMigration
      * @throws InvalidMigrationException when the file cannot be rendered for that server, or its `down()` for any
      * @throws InvalidRecordException    when what was recorded cannot be read
      */
-    public function renewed(MigrationFile $file, Target $target, bool $isStrict): ?self
+    public function renewed(MigrationFile $file, Target $target, bool $isStrict, Acceptances $accepted): ?self
     {
-        if ($this->compare($file) !== null) {
+        if (!$this->isOf($file, $accepted)) {
             return null;
         }
 
         $planned = new PlannedMigration($file, $target, isStrict: $isStrict);
         $now = self::fromPlan($planned, $planned->reversal());
 
-        return $now->downSql === $this->downSql ? null : $now;
+        return $now->downSql === $this->downSql ? null : new self($target, $this->checksum, $now->fileChecksum, $this->sql, $now->downSql, $this->release);
     }
 }

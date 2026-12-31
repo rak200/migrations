@@ -30,12 +30,10 @@ final readonly class Difference implements Stringable
      */
     public array $now;
 
-    /**
-     * Takes every statement, and keeps the ones from the first that differs to the last.
-     *
-     * @param list<PreparedStatement> $ran what ran
-     * @param list<PreparedStatement> $now what the file gives now
-     */
+    /** Whether another release of rak200/sql-builder wrote what ran, which can be all that changed it. */
+    public bool $upgraded;
+
+    /** Takes all that ran and all that the file gives now, and keeps the statements from the first that differs to the last. */
     public function __construct(
         /** The migration's file. */
         public MigrationFile $file,
@@ -44,11 +42,16 @@ final readonly class Difference implements Stringable
          * from a new release of rak200/sql-builder, the policy file, or something else it uses.
          */
         public bool $edited,
-        array $ran,
-        array $now,
+        /** What was recorded when it ran. */
+        public RecordedMigration $recorded,
+        /** What there is to record of it now, or null when its file cannot be rendered. */
+        public ?RecordedMigration $rendered,
         /** Why the file cannot be rendered now, or null when it can. */
         public ?InvalidMigrationException $error = null
     ) {
+        $this->upgraded = $recorded->release !== RecordedSql::release();
+        $ran = $recorded->statements();
+        $now = $rendered?->statements() ?? [];
         $start = self::common($ran, $now);
         $ran = Arr::slice($ran, $start);
         $now = Arr::slice($now, $start);
@@ -56,6 +59,17 @@ final readonly class Difference implements Stringable
 
         $this->ran = Arr::slice($ran, 0, Arr::count($ran) - $end);
         $this->now = Arr::slice($now, 0, Arr::count($now) - $end);
+    }
+
+    /**
+     * Whether a project can accept it, with {@see Acceptances::with()}: nobody edited the file since it ran, and
+     * it gives some SQL.
+     *
+     * @phpstan-assert-if-true !null $this->rendered
+     */
+    public function isAcceptable(): bool
+    {
+        return !$this->edited && $this->rendered !== null;
     }
 
     /**
@@ -78,11 +92,14 @@ final readonly class Difference implements Stringable
     /** The difference, for people: the file, the cause, and the SQL of then and of now. */
     public function __toString(): string
     {
+        $release = RecordedSql::release();
         $text = $this->file->path
             . ($this->error === null ? ' gives other SQL than what ran.' : ' ran, and cannot be rendered now.')
-            . ($this->edited
-                ? ' It was edited since.'
-                : ' It was not edited since: a new release of rak200/sql-builder, the policy file, or something else it uses, changed that.');
+            . ' It was ' . ($this->edited ? '' : 'not ') . 'edited since' . match (true) {
+                $this->upgraded => ', and rak200/sql-builder went from ' . Printable::line($this->recorded->release ?? 'an unknown release') . " to {$release}.",
+                $this->edited => '.',
+                default => ", and rak200/sql-builder is still {$release}: the policy file, or something else that it uses, changed that.",
+            };
 
         if ($this->error !== null) {
             $text .= "\n{$this->error->getMessage()}";

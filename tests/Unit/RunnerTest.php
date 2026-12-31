@@ -432,6 +432,7 @@ final class RunnerTest extends TestCase
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
             'down_sql' => null,
+            'sql_builder_version' => $recorded->release,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,

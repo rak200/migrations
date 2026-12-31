@@ -7,10 +7,12 @@ namespace Rak200\Migrations\Tests\Unit;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Rak200\Migrations\Acceptances;
 use Rak200\Migrations\Direction;
 use Rak200\Migrations\Exception\InvalidMigrationException;
 use Rak200\Migrations\PlannedMigration;
 use Rak200\Migrations\RecordedMigration;
+use Rak200\Migrations\RecordedSql;
 use Rak200\Migrations\Reversal;
 use Rak200\Migrations\Target;
 use Rak200\Migrations\Tests\Fixtures\TemporaryFolder;
@@ -57,6 +59,7 @@ final class RecordedMigrationTest extends TestCase
             $recorded->sql
         );
         $this->assertSame(['SELECT 1', 'SELECT 2', 'SELECT 3'], self::sql($recorded->statements()));
+        $this->assertSame(RecordedSql::release(), $recorded->release);
     }
 
     public function testItRecordsTheFileThatWasRenderedAndNotOneThatCameLater(): void
@@ -79,7 +82,7 @@ final class RecordedMigrationTest extends TestCase
         $this->assertSame([['SELECT 0'], false, true], [self::sql($recorded->reversal()?->statements() ?? []), $recorded->reversal()?->inTransaction, $recorded->reversal()?->erases]);
         $this->assertSame([['SELECT 1', 'SELECT 2', 'SELECT 3'], ['SELECT 0']], [self::sql($recorded->statements(Direction::Up)), self::sql($recorded->statements(Direction::Down))]);
         // What applies it is the same with it and without.
-        $this->assertEquals(RecordedMigration::fromPlan($planned), new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql));
+        $this->assertEquals(RecordedMigration::fromPlan($planned), new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql, release: $recorded->release));
     }
 
     public function testNothingIsRecordedWhereNothingUndoesIt(): void
@@ -129,7 +132,7 @@ final class RecordedMigrationTest extends TestCase
         $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
         $file = $this->folder->migration($up, down: $down);
 
-        $renewed = $recorded->renewed($file, $target = self::target(), true);
+        $renewed = $recorded->renewed($file, $target = self::target(), true, new Acceptances());
 
         if (!$isNew) {
             $this->assertNull($renewed);
@@ -170,8 +173,40 @@ final class RecordedMigrationTest extends TestCase
         $planned = new PlannedMigration($file, $target = self::target());
         $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
 
-        $this->assertNull($recorded->renewed($file, $target, true));
-        $this->assertSame([false, true], [$recorded->reversal()?->erases, $recorded->renewed($file, $target, false)?->reversal()?->erases]);
+        $this->assertNull($recorded->renewed($file, $target, true, new Acceptances()));
+        $this->assertSame([false, true], [$recorded->reversal()?->erases, $recorded->renewed($file, $target, false, new Acceptances())?->reversal()?->erases]);
+    }
+
+    /** What ran is there still, and what undoes it can be written after the project accepted the other. */
+    public function testWithOtherSqlAcceptedOnlyWhatUndoesItIsRecordedAgain(): void
+    {
+        $body = "yield new RawSql(getenv('MIGRATIONS_TEST') === false ? 'SELECT 1' : 'SELECT 2');";
+        $of = $this->record($body, new Target(new MariaDbDialect('12.3.1')));
+        $recorded = new RecordedMigration($of->target, $of->checksum, $of->fileChecksum, $of->sql, release: '0.20.0');
+        $file = $this->folder->migration($body);
+        putenv('MIGRATIONS_TEST=1');
+        $difference = $recorded->compare($file);
+        $this->assertNotNull($difference);
+        $accepted = new Acceptances()->with($difference);
+
+        $this->assertSame([false, true], [$recorded->isOf($file, new Acceptances()), $recorded->isOf($file, $accepted)]);
+        $this->assertNull($recorded->renewed($file, self::target(), true, $accepted), 'Nothing undid it, and nothing does.');
+
+        $file = $this->folder->migration($body, down: "yield new RawSql('SELECT 0');");
+
+        $this->assertNull($recorded->renewed($file, self::target(), true, new Acceptances()));
+        $this->assertEquals(
+            new RecordedMigration(self::target(), $of->checksum, $file->checksum(), $of->sql, '{"format":1,"transaction":false,"erases":true,"steps":[[{"sql":"SELECT 0","parameters":[]}]]}', '0.20.0'),
+            $recorded->renewed($file, self::target(), true, $accepted)
+        );
+    }
+
+    public function testItIsOfAFileThatGivesItsSql(): void
+    {
+        $recorded = $this->record(self::BODY);
+
+        $this->assertTrue($recorded->isOf($this->folder->migration(self::BODY . ' // Again.'), new Acceptances()));
+        $this->assertFalse($recorded->isOf($this->folder->migration('yield 1;'), new Acceptances()));
     }
 
     public function testADownThatCannotBeRenderedIsNotRecordedAgain(): void
@@ -181,7 +216,7 @@ final class RecordedMigrationTest extends TestCase
 
         $this->expectExceptionObject(new InvalidMigrationException("{$file->path}, step 1 of down(): A step is a builder of a statement, or a RawSql, and this is int."));
 
-        $recorded->renewed($file, self::target(), true);
+        $recorded->renewed($file, self::target(), true, new Acceptances());
     }
 
     public function testAnEditThatGivesOtherSqlIsADifference(): void
@@ -197,6 +232,8 @@ final class RecordedMigrationTest extends TestCase
         $this->assertSame(['SELECT 2', 'SELECT 3'], self::sql($difference->ran));
         $this->assertSame(['SELECT 4'], self::sql($difference->now));
         $this->assertNull($difference->error);
+        $this->assertSame($recorded, $difference->recorded);
+        $this->assertEquals(RecordedMigration::fromPlan(new PlannedMigration($file, $recorded->target)), $difference->rendered);
     }
 
     public function testTheSameFileCanGiveOtherSql(): void
@@ -224,7 +261,7 @@ final class RecordedMigrationTest extends TestCase
 
         $this->assertFalse($sameFile?->edited);
         $this->assertSame(['SELECT 1'], self::sql($sameFile->ran));
-        $this->assertSame([], $sameFile->now);
+        $this->assertSame([[], $recorded, null], [$sameFile->now, $sameFile->recorded, $sameFile->rendered]);
         $this->assertStringContainsString('Its placeholders and its values do not match', (string) $sameFile->error?->getMessage());
         $this->assertTrue($edited?->edited);
         $this->assertStringStartsWith("{$file->path}, line 18: syntax error", (string) $edited->error?->getMessage());

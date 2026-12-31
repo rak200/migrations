@@ -123,7 +123,7 @@ final readonly class History
                 foreach ($this->last($other) as $attempt) {
                     $file = $files[Printable::name($attempt)] ?? null;
 
-                    if ($file !== null && $attempt->isApplied() && $attempt->recorded->statements() !== [] && $attempt->recorded->compare($file) === null) {
+                    if ($file !== null && $attempt->isApplied() && $attempt->recorded->statements() !== [] && $attempt->recorded->isOf($file, $this->policy->accepted)) {
                         return "The history {$this->table->name} has nothing, and {$other->name}, in the same database, says that " . Printable::name($file)
                             . ' ran, with the same SQL. If that was the history of this project, its migrations would all run again. Say in the policy where it is, with history(), or move the table. If it was not, baseline records which ones ran here: --to= takes the version of the last one, or none.';
                     }
@@ -186,7 +186,8 @@ final readonly class History
             'sql' => $recorded->sql,
             'down_sql' => $recorded->downSql,
             'runner_version' => InstalledVersions::getPrettyVersion('rak200/migrations'),
-            'sql_builder_version' => InstalledVersions::getPrettyVersion('rak200/sql-builder'),
+            // The one that wrote the SQL, which can be older than the one that undoes it now.
+            'sql_builder_version' => $recorded->release,
             'statements_total' => Arr::count($recorded->statements($direction)),
             'statements_done' => 0,
             // LOGNAME is there in a cron job too, where USER may not be.
@@ -280,7 +281,7 @@ final readonly class History
             Engine::PostgreSQL => ["to_char(h.started_at, 'YYYY-MM-DD HH24:MI:SS.US')", "to_char(h.finished_at, 'YYYY-MM-DD HH24:MI:SS.US')"],
         };
 
-        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string}> $rows */
+        /** @var list<array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, sql_builder_version: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string}> $rows */
         $rows = $this->database->run(
             "SELECT h.*, {$started} AS started_at, {$finished} AS finished_at FROM {$table->name} h WHERE h.id IN (SELECT MAX(id) FROM {$table->name} GROUP BY module, version)"
         )->fetchAll(PDO::FETCH_ASSOC);
@@ -319,7 +320,7 @@ final readonly class History
         }
     }
 
-    /** @param array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string} $row */
+    /** @param array{id: int, module: ?string, version: string, name: string, direction: string, state: string, batch: int, checksum: string, file_checksum: string, dialect: string, dialect_version: string, sql: string, down_sql: ?string, sql_builder_version: ?string, statements_total: int, statements_done: int, error_code: ?string, started_at: string, finished_at: ?string, flags: string} $row */
     private function read(array $row, HistoryTable $table): Attempt
     {
         $time = static fn (string $time) => Dt::parse("{$time} UTC", 'Y-m-d H:i:s.u e');
@@ -336,7 +337,7 @@ final readonly class History
                 Direction::from($row['direction']),
                 State::from($row['state']),
                 $row['batch'],
-                new RecordedMigration($this->target($row['dialect'], $row['dialect_version']), $row['checksum'], $row['file_checksum'], $row['sql'], $row['down_sql']),
+                new RecordedMigration($this->target($row['dialect'], $row['dialect_version']), $row['checksum'], $row['file_checksum'], $row['sql'], $row['down_sql'], $row['sql_builder_version']),
                 $row['statements_total'],
                 $row['statements_done'],
                 $row['error_code'],
