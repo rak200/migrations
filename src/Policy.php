@@ -60,6 +60,9 @@ final class Policy
     /** The version of the project's code, for the {@see History}, or null when the project does not say it. */
     public private(set) ?string $codeVersion = null;
 
+    /** The SQL that the project accepts in the place of what ran, which is in a file beside the one of the policy. */
+    public private(set) Acceptances $accepted;
+
     /** @var list<string> */
     private array $patterns = [];
 
@@ -85,6 +88,7 @@ final class Policy
     private function __construct()
     {
         $this->lockTimeout = new LockTimeout('2s');
+        $this->accepted = new Acceptances();
     }
 
     /** A policy with every rule on, and nothing else yet. */
@@ -96,15 +100,17 @@ final class Policy
     /**
      * Reads the file that a project keeps its policy in. Its folders start from the one the file is in.
      *
+     * With `migrations.php` it reads `migrations.accepted.json` too, in the same folder, when it is there.
+     *
      * It connects to nothing.
      *
      * @throws InvalidPolicyException when there is no such file, it returns anything else, or something
-     *                                in it is missing or cannot be
+     *                                in it is missing or cannot be. And when the other one cannot be read
      */
     public static function load(string $path): self
     {
         // Before the file is read, since it can go to another folder.
-        $folder = File::isFile($path) ? Path::dirname(File::realpath($path)) : '';
+        $file = File::isFile($path) ? File::realpath($path) : '';
         $policy = PhpFile::load($path, self::class, InvalidPolicyException::class);
 
         if ($policy->targets === []) {
@@ -115,7 +121,9 @@ final class Policy
             throw new InvalidPolicyException("{$path} says no folder of migrations. folders() takes one or more, such as 'migrations'.");
         }
 
+        $folder = Path::dirname($file);
         $policy->folders = new Folders($folder, ...$policy->patterns);
+        $policy->accepted = Acceptances::load(Path::join($folder, Path::filename($file) . '.accepted.json'));
 
         return $policy;
     }

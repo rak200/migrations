@@ -19,7 +19,7 @@ return Policy::create()
 
 The file is tracked with the code, so a password never goes in it. The function of `connect()` says where to find one, such as an environment variable.
 
-The [command](command.md) looks for it in the current folder, or where `--config=` says, and `Policy::load()` reads it.
+The [command](command.md) looks for it in the current folder, or where `--config=` says, and `Policy::load()` reads it. Beside it there can be [`migrations.accepted.json`](accept.md#the-file), which [`accept`](accept.md) writes, and it reads that too.
 
 ## `Policy`
 
@@ -34,7 +34,7 @@ These write the policy. A second call of `history()`, `codeVersion()`, `lockTime
 | `connect(string $name, Closure $connect)` | how to connect to a database. The function returns a [`Connection`](connection.md#connection), and is called only when a command uses the database |
 | `history(string $name, bool $ownDatabase)` | where the [history](history.md#where-it-is) is, when not in the usual place |
 | `codeVersion(string\|false\|null $version)` | the version of the project's code, such as its commit, for the [history](history.md#what-it-holds). It can come from `getenv()` too, as in a [`Connection`](connection.md#connection) |
-| `development(string $environment, string ...$others)` | the environments that are for development. Every other one is production, where `migrate`, `resolve` and `baseline` [ask a person first](migrate.md#in-production), and `down` [erases no data](down.md#in-production). So one that is forgotten here costs a question or a refusal, and no more. One that should not be here can cost data |
+| `development(string $environment, string ...$others)` | the environments that are for development. Every other one is production, where `migrate`, `resolve` and `baseline` [ask a person first](migrate.md#in-production), `down` [erases no data](down.md#in-production), and `accept` [only shows](accept.md#where-to-type-it). So one that is forgotten here costs a question or a refusal, and no more. One that should not be here can cost data |
 | `lockTimeout(string $limit)` | how long a statement [waits for a lock](runs.md#waiting-for-a-lock), such as `4s`, or `none`. Without it, 2 s |
 | `lockTimeoutIn(string $environment, string $limit)` | the same in one environment alone |
 | `turnOff(Rule $rule, Rule ...$others)` | [rules](#rule) that are off in every environment |
@@ -51,7 +51,7 @@ Two enums of sql-builder, in `targets()`, say how a project uses MariaDB. The di
 
 The `Target` of a [`Database`](connection.md#database) has both. One made with `Dialect::fromPdo()` has neither.
 
-Choose before the first migration runs. Changed later, either makes the migrations it touches [give other SQL than what ran](changes.md), since a new database would differ from the ones there are.
+Choose before the first migration runs. Changed later, either makes the migrations it touches [give other SQL than what ran](changes.md), since a new database would differ from the ones there are. That is nothing to [accept](accept.md#what-to-look-at).
 
 And these read it:
 
@@ -64,6 +64,7 @@ $policy->searchPath;              // the schemas of searchPath(), or none
 $policy->history;                 // the name of the history: 'migrations', or another
 $policy->historyOwnDatabase;      // whether it is in a database of its own, on MariaDB
 $policy->codeVersion;             // the version of the project's code, or null
+$policy->accepted;                // the Acceptances: the SQL that is accepted in the place of what ran
 $policy->connections();           // the names of the connections
 $policy->connection();            // calls the function of 'default'
 $policy->connection('test');      // or the one of another name

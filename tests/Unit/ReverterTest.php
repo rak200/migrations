@@ -434,6 +434,20 @@ final class ReverterTest extends TestCase
         yield 'other SQL to apply it too' => ["yield new RawSql('SELECT 4');", "yield new RawSql('SELECT 3');", false];
     }
 
+    /** What ran is there still, so what undoes it can be written after the project accepted the other. */
+    public function testOneWithOtherSqlAcceptedCanHaveSomethingElseToUndoItToo(): void
+    {
+        $row = $this->applied('01_b', down: null);
+        $file = $this->folder->migration("yield new RawSql('SELECT 1 NULL');", 'migrations/20260101000001_b.php', down: "yield new RawSql('SELECT 0');");
+        $now = RecordedMigration::fromPlan(new PlannedMigration($file, new Target(new MariaDbDialect('12.3.4'))))->checksum;
+
+        $this->assertRefused($this->reverter([$row]), 'Nothing undoes 20260101000001_b. Write a down() in its file, and record it with resolve --applied=20260101000001. Or undo it by hand, and record that with resolve --rolled-back=20260101000001.');
+
+        $accepting = $this->folder->accepting((string) $row['checksum'], $now, "->targets('12.3')->folders('migrations')->turnOff(Rak200\\Migrations\\Rule::RightDatabase)->development('test')");
+
+        $this->assertRefused($this->reverter([$row], policy: static fn (): Policy => $accepting), 'Nothing was recorded to undo 20260101000001_b, and its file gives that now. resolve takes --applied=20260101000001, and records it.');
+    }
+
     /** With the rule off, a server cuts a value that does not fit, so the same `down()` can erase data. */
     public function testWhetherTheServerIsStrictIsAPartOfWhatTheFileGives(): void
     {
@@ -623,6 +637,7 @@ final class ReverterTest extends TestCase
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
             'down_sql' => $recorded->downSql,
+            'sql_builder_version' => $recorded->release,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,

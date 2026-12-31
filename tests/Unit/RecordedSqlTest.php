@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations\Tests\Unit;
 
+use Composer\InstalledVersions;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -177,6 +178,12 @@ final class RecordedSqlTest extends TestCase
         $this->assertSame($checksum, RecordedSql::checksum([[$insert, $select]]));
         $this->assertSame($checksum, RecordedSql::checksum([[$insert], [], [$select]]));
         $this->assertNotSame($checksum, RecordedSql::checksum([[$select, $insert]]));
+    }
+
+    public function testItSaysWhichReleaseWritesIt(): void
+    {
+        $this->assertNotNull(RecordedSql::release());
+        $this->assertSame(InstalledVersions::getPrettyVersion('rak200/sql-builder'), RecordedSql::release());
     }
 
     #[DataProvider('different')]

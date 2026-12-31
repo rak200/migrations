@@ -98,7 +98,7 @@ final class ResolverTest extends TestCase
     #[DataProvider('sayings')]
     public function testWhatAPersonSaysIsOneAttemptMore(?array $last, bool $hasFile, bool $isApplied, array $row): void
     {
-        $recorded = ['then' => self::recorded($this->file('then'), self::THEN)];
+        $recorded = ['then' => self::recorded($this->file('then'), self::THEN, '0.20.0')];
         $file = $this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: "yield new RawSql('SELECT 0');");
         $recorded['now'] = self::recorded($file, self::DOWN);
         $hasFile || unlink($file->path);
@@ -110,14 +110,14 @@ final class ResolverTest extends TestCase
         $this->assertInstanceOf($hasFile ? MigrationFile::class : Attempt::class, $resolution->migration);
         $this->assertSame([$last === null ? null : 5, $isApplied], [$resolution->attempt?->id, $resolution->isApplied]);
         $of = $recorded[$row[2]];
-        $this->assertEquals(new RecordedMigration($of->target, $of->checksum, $of->fileChecksum, $of->sql, $row[3]), $resolution->recorded);
+        $this->assertEquals(new RecordedMigration($of->target, $of->checksum, $of->fileChecksum, $of->sql, $row[3], $of->release), $resolution->recorded);
         $this->assertSame([], $this->ran(), 'It writes nothing before a person says yes.');
 
         $resolver->record($resolution);
 
         $this->assertSame([self::RECORDED, ''], [$this->ran(), $this->said]);
         $this->assertSame(
-            [[null, self::VERSION, 'a', $row[0], $row[1], $of->checksum, $of->sql, $row[3], '["RightDatabase off","resolve"]']],
+            [[null, self::VERSION, 'a', $row[0], $row[1], $of->checksum, $of->sql, $row[3], '["RightDatabase off","resolve"]', $of->release]],
             $this->written()
         );
     }
@@ -214,7 +214,7 @@ final class ResolverTest extends TestCase
         $resolver->record($resolution);
 
         $this->assertSame(self::RECORDED, $this->ran());
-        $this->assertSame([[null, self::VERSION, 'a', 'up', 3, $before->checksum, $before->sql, $new, '["RightDatabase off","resolve"]']], $this->written());
+        $this->assertSame([[null, self::VERSION, 'a', 'up', 3, $before->checksum, $before->sql, $new, '["RightDatabase off","resolve"]', $before->release]], $this->written());
     }
 
     /** @return iterable<string, array{array<string, string>, null|string, null|string, null|string}> */
@@ -231,6 +231,21 @@ final class ResolverTest extends TestCase
         yield 'one that has nothing to do now' => [[], $down, 'return [];', '{"format":1,"transaction":true,"erases":false,"steps":[]}'];
 
         yield 'of one that was not undone' => [['direction' => 'down', 'state' => 'failed'], null, $down, self::DOWN];
+    }
+
+    /** What ran is there still, and its `down()` can be written after the project accepted the other. */
+    public function testWhatUndoesOneWithOtherSqlAcceptedIsRecordedWithWhatRan(): void
+    {
+        $before = self::recorded($this->build("yield new RawSql('SELECT 1 NULL');"), release: '0.20.0');
+        $after = $this->add(self::VERSION, body: "yield new RawSql('SELECT 1');", down: "yield new RawSql('SELECT 0');");
+        $rows = [self::row($before)];
+
+        $this->assertNull($this->resolver($rows)->plan(new Version(self::VERSION), true));
+
+        $resolver = $this->resolver($rows, policy: $this->folder->accepting($before->checksum, self::recorded($after)->checksum, "->targets('12.3')->folders('migrations')"));
+        $resolver->record(self::found($resolver->plan(new Version(self::VERSION), true)));
+
+        $this->assertSame([[null, self::VERSION, 'a', 'up', 3, $before->checksum, $before->sql, self::DOWN, '["RightDatabase off","resolve"]', '0.20.0']], $this->written());
     }
 
     /** @param Closure(self): list<array<string, null|int|string>> $rows writes the file, and gives what the history has of it */
@@ -535,7 +550,7 @@ final class ResolverTest extends TestCase
 
         $this->assertSame([['lock', 'BEGIN', ...self::ADDED, ...self::ADDED, ...self::ADDED, 'COMMIT', 'release'], ''], [$this->ran(), $this->said]);
         $this->assertSame(array_map(static fn (MigrationFile $file): array => [
-            $file->module, $file->version->value, 'a', 'up', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]',
+            $file->module, $file->version->value, 'a', 'up', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]', self::recorded($file)->release,
         ], [$files[0], $files[1], $files[2]]), $this->written());
     }
 
@@ -555,7 +570,7 @@ final class ResolverTest extends TestCase
 
         $this->assertSame(['lock', 'create', 'BEGIN', ...self::ADDED, ...self::ADDED, 'COMMIT', 'release'], $this->ran());
         $this->assertSame(array_map(static fn (MigrationFile $file): array => [
-            $file->module, $file->version->value, 'a', 'down', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]',
+            $file->module, $file->version->value, 'a', 'down', 9, self::recorded($file)->checksum, self::recorded($file)->sql, null, '["RightDatabase off","baseline"]', self::recorded($file)->release,
         ], $files), $this->written());
     }
 
@@ -747,13 +762,16 @@ final class ResolverTest extends TestCase
         $this->assertSame(self::RECORDED, $this->ran());
     }
 
-    /** @param null|string $downSql what undoes it, where that is not what its file gives */
-    private static function recorded(MigrationFile $file, ?string $downSql = null): RecordedMigration
+    /**
+     * @param null|string $downSql what undoes it, where that is not what its file gives
+     * @param null|string $release the release that wrote its SQL, where that is not the one that is installed
+     */
+    private static function recorded(MigrationFile $file, ?string $downSql = null, ?string $release = null): RecordedMigration
     {
         $planned = new PlannedMigration($file, self::target());
         $recorded = RecordedMigration::fromPlan($planned, $planned->reversal());
 
-        return $downSql === null ? $recorded : new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql, $downSql);
+        return new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql, $downSql ?? $recorded->downSql, $release ?? $recorded->release);
     }
 
     /** Writes a migration that gives a text, such as the time that it is of. */
@@ -788,7 +806,7 @@ final class ResolverTest extends TestCase
      * @param array<string, Answer|Closure(): Answer>                      $answers
      * @param list<Rule>                                                   $off     the rules that are off, beside the one of the name
      */
-    private function resolver(array|Closure $rows, array $answers = [], array $off = []): Resolver
+    private function resolver(array|Closure $rows, array $answers = [], array $off = [], ?Policy $policy = null): Resolver
     {
         $this->said = '';
         $this->pauses = [];
@@ -805,7 +823,7 @@ final class ResolverTest extends TestCase
             'INSERT INTO `app`.`migrations_history`' => 7,
             'UPDATE `app`.`migrations_history`' => 1,
         ]);
-        $policy = $this->policy()->turnOff(Rule::RightDatabase, ...$off);
+        $policy = ($policy ?? $this->policy())->turnOff(Rule::RightDatabase, ...$off);
         $database = new Database(new Connection($this->pdo, 'test'), $policy);
         $this->pdo->ran = [];
 
@@ -857,14 +875,14 @@ final class ResolverTest extends TestCase
         return $ran;
     }
 
-    /** @return list<list<null|int|string>> what tells each row that it wrote: which migration, the direction, the run, its SQL, what undoes it and the flags */
+    /** @return list<list<null|int|string>> what tells each row that it wrote: which migration, the direction, the run, its SQL, what undoes it, the flags, and the release that wrote the SQL */
     private function written(): array
     {
         $rows = [];
 
         foreach ($this->pdo->ran as [$sql, $values]) {
             if (str_starts_with($sql, 'INSERT INTO `app`.`migrations_history`')) {
-                $rows[] = [$values[0], $values[1], $values[2], $values[3], $values[5], $values[6], $values[10], $values[11], $values[19]];
+                $rows[] = [$values[0], $values[1], $values[2], $values[3], $values[5], $values[6], $values[10], $values[11], $values[19], $values[13]];
             }
         }
 
@@ -913,6 +931,7 @@ final class ResolverTest extends TestCase
             'dialect_version' => '12.3.4',
             'sql' => $recorded->sql,
             'down_sql' => $recorded->downSql,
+            'sql_builder_version' => $recorded->release,
             'statements_total' => 2,
             'statements_done' => 1,
             'error_code' => null,

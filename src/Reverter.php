@@ -252,7 +252,7 @@ final readonly class Reverter
         $isStrict = !Arr::contains($this->policy->off($this->database->environment), Rule::StrictMode);
 
         try {
-            return $file !== null && $attempt->isApplied() && $attempt->recorded->renewed($file, $this->database->target, $isStrict)?->downSql !== null;
+            return $file !== null && $attempt->isApplied() && $attempt->recorded->renewed($file, $this->database->target, $isStrict, $this->policy->accepted)?->downSql !== null;
         } catch (InvalidMigrationException) {
             // It does not run, and lint says what is wrong with it.
             return false;

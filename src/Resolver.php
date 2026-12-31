@@ -185,7 +185,7 @@ final readonly class Resolver
             // After baseline, the tables are older than the migration, and nothing may drop them.
             $recorded = $migration instanceof Attempt || Arr::contains($attempt->flags, Attempt::BASELINED)
                 ? null
-                : $attempt->recorded->renewed($migration, $this->database->target, $this->isStrict());
+                : $attempt->recorded->renewed($migration, $this->database->target, $this->isStrict(), $this->policy->accepted);
 
             return $recorded === null ? null : new Resolution($migration, $attempt, true, $recorded);
         }
@@ -257,7 +257,7 @@ final readonly class Resolver
         $recorded = $attempt->recorded;
 
         return Arr::contains($attempt->flags, Attempt::BETWEEN_STEPS)
-            ? new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql)
+            ? new RecordedMigration($recorded->target, $recorded->checksum, $recorded->fileChecksum, $recorded->sql, release: $recorded->release)
             : $recorded;
     }
 

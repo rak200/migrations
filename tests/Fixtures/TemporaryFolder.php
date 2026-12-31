@@ -7,6 +7,7 @@ namespace Rak200\Migrations\Tests\Fixtures;
 use FilesystemIterator;
 use Rak200\Migrations\Migration;
 use Rak200\Migrations\MigrationFile;
+use Rak200\Migrations\Policy;
 use Rak200\Migrations\ReversibleMigration;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -91,6 +92,20 @@ final readonly class TemporaryFolder
                 }{$down}
             };
             PHP));
+    }
+
+    /**
+     * Writes the policy file of a project that accepts some SQL in the place of what ran, and gives the policy.
+     *
+     * @param string $ran   the checksum of what ran
+     * @param string $now   the same, of what is accepted in its place
+     * @param string $calls what its policy file calls
+     */
+    public function accepting(string $ran, string $now, string $calls): Policy
+    {
+        $this->write('policy.accepted.json', "{\"format\":1,\"accepted\":[{\"migration\":\"a\",\"server\":\"mariadb\",\"checksums\":{\"ran\":\"{$ran}\",\"now\":\"{$now}\"}}]}");
+
+        return Policy::load($this->write('policy.php', "<?php\n\nreturn Rak200\\Migrations\\Policy::create(){$calls};"));
     }
 
     public function mkdir(string $folder): void

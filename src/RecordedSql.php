@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rak200\Migrations;
 
+use Composer\InstalledVersions;
 use Rak200\Migrations\Exception\InvalidRecordException;
 use Rak200\SqlBuilder\Prepared\PreparedStatement;
 use Rak200\Utils\Arr;
@@ -117,6 +118,12 @@ final readonly class RecordedSql
             Arr::flatMap($steps, static fn (array $statements): array => Arr::map($statements, self::identify(...))),
             "\n"
         ));
+    }
+
+    /** The release of rak200/sql-builder that is installed, which is what writes the SQL of a file now. */
+    public static function release(): ?string
+    {
+        return InstalledVersions::getPrettyVersion('rak200/sql-builder');
     }
 
     /**

@@ -50,7 +50,8 @@ One row for each attempt to apply a migration, or to undo it. What a person says
 | `sql` | the statements that apply it, and their values, [as JSON](changes.md#what-is-recorded). On MariaDB the name goes between backticks in a query, since it is a reserved word |
 | `down_sql` | [what undoes it](reversal.md#reversal), as JSON too, or `NULL` when nothing does. In a row that undoes it, both are as they were when it was applied. With `between steps` in its `flags`, it is what undoes the steps that ran, and those alone |
 | `touched` | `NULL`, for a later release |
-| `runner_version`, `sql_builder_version` | the releases of this library and of rak200/sql-builder |
+| `runner_version` | the release of this library that made the row |
+| `sql_builder_version` | the release of rak200/sql-builder that wrote the SQL. In a row that undoes a migration, it is that of when it was applied |
 | `statements_total`, `statements_done` | how many statements there are to run, which in a `down` are those that undo the migration, and how many of them ran |
 | `error_code` | the error that ended it: MariaDB's number, such as `1205`, or PostgreSQL's SQLSTATE, such as `55P03` |
 | `started_at`, `finished_at`, `duration_ms` | when, in UTC by the clock of the server, and for how long |

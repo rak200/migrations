@@ -132,6 +132,7 @@ final class HistoryTest extends TestCase
             'dialect_version' => '12.3.9',
             'sql' => $sql,
             'down_sql' => 'what undoes it',
+            'sql_builder_version' => '0.20.0',
             'statements_total' => 5,
             'statements_done' => 4,
             'error_code' => '1205',
@@ -148,7 +149,7 @@ final class HistoryTest extends TestCase
             Direction::Down,
             State::Failed,
             3,
-            new RecordedMigration(new Target(new MariaDbDialect('12.3.9')), 'the checksum', 'the file', $sql, 'what undoes it'),
+            new RecordedMigration(new Target(new MariaDbDialect('12.3.9')), 'the checksum', 'the file', $sql, 'what undoes it', '0.20.0'),
             5,
             4,
             '1205',
@@ -398,6 +399,19 @@ final class HistoryTest extends TestCase
         yield 'it was undone there' => [[self::row($same + ['direction' => 'down'])], false];
     }
 
+    /** As when the history of a project moves, and what wrote its SQL is another release. */
+    public function testAnotherHistoryWithSqlThatTheProjectAcceptsIsADoubtToo(): void
+    {
+        $rows = [self::row(self::plans('INT NULL'))];
+        $files = [$this->addPlans('blog')];
+
+        $this->assertNull(self::beside(['old_history' => $rows])->doubt($files));
+
+        $policy = $this->folder->accepting(self::plans('INT NULL')['checksum'], self::plans('INT')['checksum'], "->targets('12.3')->folders('blog')->turnOff(Rak200\\Migrations\\Rule::RightDatabase)");
+
+        $this->assertStringContainsString('says that blog/20261226120000_add_plans ran, with the same SQL.', (string) self::beside(['old_history' => $rows], $policy)->doubt($files));
+    }
+
     /** Any other such migration gives the same. */
     public function testOneWithNoStatementIsNoDoubt(): void
     {
@@ -441,7 +455,7 @@ final class HistoryTest extends TestCase
         putenv('USERNAME=other');
         [$history, $pdo] = self::history(Engine::MariaDB, [self::MARIADB_START => 7]);
         $sql = RecordedSql::encode([[new PreparedStatement('SELECT 1', []), new PreparedStatement('SELECT 2', [])], [new PreparedStatement('SELECT 3', [])]]);
-        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'the checksum', 'the file', $sql, 'what undoes it');
+        $recorded = new RecordedMigration(new Target(new MariaDbDialect('12.3.4')), 'the checksum', 'the file', $sql, 'what undoes it', '0.20.0');
 
         $this->assertSame(7, $history->start(new MigrationFile('blog/20261226120000_add_plans.php', 'blog'), Direction::Up, 3, $recorded, ['--allow-out-of-order=20261226120000', 'more']));
         $this->assertSame([[self::MARIADB_START, [
@@ -458,7 +472,8 @@ final class HistoryTest extends TestCase
             $sql,
             'what undoes it',
             InstalledVersions::getPrettyVersion('rak200/migrations'),
-            InstalledVersions::getPrettyVersion('rak200/sql-builder'),
+            // Of the release that wrote the SQL, and not of the one that is installed.
+            '0.20.0',
             3,
             0,
             'deployer',
@@ -475,7 +490,7 @@ final class HistoryTest extends TestCase
     {
         putenv('LOGNAME');
         putenv('USERNAME');
-        [$history, $pdo] = self::history(Engine::PostgreSQL, [self::PGSQL_START => 8, self::PGSQL_READ => [self::row(['name' => 'gone', 'down_sql' => $downSql])]]);
+        [$history, $pdo] = self::history(Engine::PostgreSQL, [self::PGSQL_START => 8, self::PGSQL_READ => [self::row(['name' => 'gone', 'down_sql' => $downSql, 'sql_builder_version' => '0.19.1'])]]);
         $attempt = $history->attempts()[0];
 
         $this->assertSame(8, $history->start($attempt, Direction::Down, 4, $attempt->recorded));
@@ -483,7 +498,7 @@ final class HistoryTest extends TestCase
         $values = self::ran($pdo)[3][1];
 
         $this->assertSame(['blog', '20261226120000', 'gone', 'down'], array_slice($values, 0, 4));
-        $this->assertSame([$downSql, $total, '["NoDrop off","RightDatabase off"]'], [$values[11], $values[14], $values[19]]);
+        $this->assertSame([$downSql, '0.19.1', $total, '["NoDrop off","RightDatabase off"]'], [$values[11], $values[13], $values[14], $values[19]]);
         $this->assertNull($values[16], 'Nobody said who it is.');
     }
 
@@ -610,7 +625,7 @@ final class HistoryTest extends TestCase
      *
      * @param non-empty-array<string, list<array<string, null|int|string>>|PDOException> $others the rows of each one, by the name of its table
      */
-    private static function beside(array $others): History
+    private static function beside(array $others, ?Policy $policy = null): History
     {
         $answers = ['SELECT table_schema AS place' => array_map(static fn (string $name): array => ['place' => 'app', 'name' => $name], array_keys($others))];
 
@@ -619,7 +634,7 @@ final class HistoryTest extends TestCase
         }
 
         // It has no table that is older than those histories.
-        return self::history(Engine::MariaDB, $answers + ["SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ? AND NOT (" => false])[0];
+        return self::history(Engine::MariaDB, $answers + ["SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') AND table_schema = ? AND NOT (" => false], policy: $policy)[0];
     }
 
     private static function read(Engine $engine): string
@@ -655,6 +670,7 @@ final class HistoryTest extends TestCase
             'dialect' => 'mariadb',
             'dialect_version' => '12.3.4',
             'down_sql' => null,
+            'sql_builder_version' => null,
             'statements_total' => 1,
             'statements_done' => 1,
             'error_code' => null,
@@ -676,9 +692,9 @@ final class HistoryTest extends TestCase
      *
      * @return array{History, FakePdo}
      */
-    private static function history(Engine $engine, array $answers = [], SchemaNames $schemas = SchemaNames::Prefix, bool $others = true, UuidStorage $uuids = UuidStorage::Binary): array
+    private static function history(Engine $engine, array $answers = [], SchemaNames $schemas = SchemaNames::Prefix, bool $others = true, UuidStorage $uuids = UuidStorage::Binary, ?Policy $policy = null): array
     {
-        $policy = Policy::create()->targets('12.3', '18', $schemas, $uuids)->turnOff(Rule::RightDatabase, Rule::NoDrop)->codeVersion('a25fcd5');
+        $policy ??= Policy::create()->targets('12.3', '18', $schemas, $uuids)->turnOff(Rule::RightDatabase, Rule::NoDrop)->codeVersion('a25fcd5');
         [$driver, $version, $read, $comment] = match ($engine) {
             Engine::MariaDB => ['mysql', '12.3.4-MariaDB-ubu2404', self::MARIADB_READ, 'SELECT table_comment'],
             Engine::PostgreSQL => ['pgsql', '18.7', self::PGSQL_READ, 'SELECT COALESCE(obj_description('],

@@ -52,7 +52,9 @@ final readonly class Status
      * @param list<Rule>          $off          the rules that are off in the environment
      * @param null|string         $doubt        why nothing says which of them the database has, as {@see History::doubt()} gives it
      * @param list<Version>       $late         the versions of the late ones that may run
-     * @param bool                $isProduction whether `down` leaves what ran of one that stopped to a person
+     * @param bool                $isProduction whether the environment is not for development, where more can be
+     *                                          undone
+     * @param Acceptances         $accepted     the SQL that the project accepts in the place of what ran
      *
      * @throws InvalidRecordException when what was recorded of one that ran cannot be read
      */
@@ -65,7 +67,8 @@ final readonly class Status
         public bool $isBusy = false,
         ?string $doubt = null,
         array $late = [],
-        bool $isProduction = true
+        bool $isProduction = true,
+        Acceptances $accepted = new Acceptances()
     ) {
         $key = static fn (Attempt|MigrationFile $migration): string => "{$migration->version}/{$migration->module}";
         $files = Arr::keyBy($files, $key);
@@ -82,9 +85,9 @@ final readonly class Status
             if ($attempt?->isHalfway() === true) {
                 $migrations[] = self::begun($file, $attempt, $isBusy, Arr::contains($off, Rule::OneRun), $isProduction);
             } elseif ($attempt?->isApplied() === true) {
-                $migrations[] = self::ran($file, $attempt);
+                $migrations[] = self::ran($file, $attempt, $isProduction, $accepted);
             } elseif ($file !== null) {
-                $old = self::renamed($file, $gone);
+                $old = self::renamed($file, $gone, $accepted);
                 $gone = Arr::filter($gone, static fn (Attempt $attempt): bool => $attempt !== $old);
                 $migrations[] = self::waiting($file, $attempt, $old, $newest, $late, $target, $off);
             }
@@ -143,7 +146,8 @@ final readonly class Status
             $isBusy,
             $attempts === [] ? $history->doubt($files) : null,
             $late,
-            $policy->isProduction($database->environment)
+            $policy->isProduction($database->environment),
+            $policy->accepted
         );
     }
 
@@ -215,22 +219,34 @@ final readonly class Status
     }
 
     /**
-     * One that ran, which its file has to be the same as.
+     * One that ran, which its file has to be the same as, or the project to accept what it gives.
      *
      * @throws InvalidRecordException when what was recorded of it cannot be read
      */
-    private static function ran(?MigrationFile $file, Attempt $attempt): MigrationStatus
+    private static function ran(?MigrationFile $file, Attempt $attempt, bool $isProduction, Acceptances $accepted): MigrationStatus
     {
         $difference = $file === null ? null : $attempt->recorded->compare($file);
 
         [$standing, $error] = match (true) {
             $file === null => [Standing::Missing, null],
-            $difference === null => [Standing::Applied, null],
-            $difference->edited => [Standing::Edited, "{$difference}\n\nUndo the edit, and write the change in a new migration."],
-            default => [Standing::Changed, (string) $difference],
+            $difference === null, $accepted->has($difference) => [Standing::Applied, null],
+            default => [$difference->edited ? Standing::Edited : Standing::Changed, "{$difference}\n\n" . self::wayOut($difference, $isProduction)],
         };
 
-        return new MigrationStatus($standing, Printable::name($file ?? $attempt), $file, $attempt, $error);
+        return new MigrationStatus($standing, Printable::name($file ?? $attempt), $file, $attempt, $error, $difference);
+    }
+
+    /** What to do about a difference that nobody accepted. */
+    private static function wayOut(Difference $difference, bool $isProduction): string
+    {
+        return match (true) {
+            $difference->edited => 'Undo the edit, and write the change in a new migration.'
+                . ($isProduction ? '' : ' Or undo the migration with down, and apply it again.')
+                . ($difference->upgraded ? ' If the edit changes no SQL, such as a comment, undo it, type accept, and make it again.' : ''),
+            !$difference->isAcceptable() => 'Correct that, or make the file of the migration give what ran, such as with a RawSql.',
+            $difference->upgraded => 'If both do the same to a database, type accept --all in development, and deploy the file that it writes. If not, make the file of the migration give what ran, such as with a RawSql.',
+            default => 'Undo what changed it. Or, if both do the same to a database, type accept ' . Printable::id($difference->file) . ' in development, and deploy the file that it writes.',
+        };
     }
 
     /**
@@ -256,11 +272,11 @@ final readonly class Status
     }
 
     /**
-     * The one that ran with the SQL that a pending file gives, and has no file.
+     * The one that ran with the SQL that a pending file gives, or with one that does the same, and has no file.
      *
      * @param array<Attempt> $gone the ones with no file
      */
-    private static function renamed(MigrationFile $file, array $gone): ?Attempt
+    private static function renamed(MigrationFile $file, array $gone, Acceptances $accepted): ?Attempt
     {
         $checksums = [];
 
@@ -274,7 +290,7 @@ final readonly class Status
             }
 
             // One with no statement is like any other such, and says nothing of which it was.
-            if ($old->recorded->checksum === $checksums[$server] && $old->recorded->statements() !== []) {
+            if ($checksums[$server] !== null && $accepted->isSame($old->recorded->checksum, $checksums[$server]) && $old->recorded->statements() !== []) {
                 return $old;
             }
         }
